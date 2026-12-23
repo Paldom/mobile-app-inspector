@@ -982,7 +982,7 @@ def self_test() -> int:
             "assert '--mode=universal' in args\n"
             "z=zipfile.ZipFile(out,'w'); z.writestr('universal.apk', b'UNIV'); z.close()\n"
         )
-        os.chmod(stub, os.stat(stub).st_mode | _stat.S_IEXEC | _stat.S_IXGRP | _stat.S_IXOTH)
+        os.chmod(stub, os.stat(stub).st_mode | _stat.S_IEXEC)
         old = os.environ["PATH"]
         os.environ["PATH"] = stub_dir + os.pathsep + old
         try:

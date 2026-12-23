@@ -1,6 +1,10 @@
-# CI/dev tooling only — the validator itself is stdlib-only.
-# Dependabot (pip ecosystem) keeps this pinned version fresh.
-check-jsonschema==0.37.4
+# CI/dev tooling only — everything this repo *ships* stays stdlib-only, because
+# skills run on a user's machine after `npx skills add` and must not drag in deps.
+# Pins must match .pre-commit-config.yaml so local and CI never disagree.
+# Dependabot (pip ecosystem) keeps these fresh.
+check-jsonschema==0.40.0
+ruff==0.17.6
+pre-commit==4.7.0
 
 # Optional, only for the play-store-listing skill (lazy-imported):
 # install in a venv — PEP 668 blocks a global install on Homebrew Python
