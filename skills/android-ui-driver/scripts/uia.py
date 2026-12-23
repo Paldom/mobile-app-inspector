@@ -16,6 +16,8 @@ Exit codes: 0 ok | 1 assertion failed / not found / stale index | 2 usage or dev
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -30,6 +32,8 @@ import xml.etree.ElementTree as ET
 DEFAULT_LIMIT = 50
 DUMP_RETRIES = 3
 ADB_TIMEOUT = 60
+# adb's own transport errors, as opposed to a device command that exited non-zero.
+ADB_DOWN = re.compile(r"^(?:adb: |error: )(?:no devices?\b|device\b|more than one\b|closed)", re.M)
 
 # ---------------------------------------------------------------- adb plumbing
 
@@ -115,6 +119,9 @@ class Device:
         # the device. Quote every argument. (Verified: `app stop 'x;touch
         # /data/local/tmp/PWNED'` created that file before this was added.)
         r = self.run("shell", *(shlex.quote(str(a)) for a in args), timeout=timeout)
+        if r.returncode and ADB_DOWN.search(r.stderr or ""):
+            # Without this an offline device "taps" successfully and reports nothing.
+            die(f"adb cannot reach {self.serial}: {r.stderr.strip().splitlines()[0]}")
         return (r.stdout or "").replace("\r\n", "\n")
 
     # -- observation ------------------------------------------------------
@@ -167,10 +174,12 @@ class Device:
         return self._user
 
     def screen_size(self) -> tuple[int, int]:
-        # "Override size" wins when set: `wm size WxH` (and rotation) change what the
-        # app actually lays out against, while "Physical size" stays at the panel's
-        # native resolution. Reporting the physical size under an override makes every
-        # bounds-vs-screen comparison (off-screen, clipped) wrong.
+        # `cur=` is the display as it is now, after any `wm size` override AND after
+        # rotation. `wm size` always answers in the panel's natural orientation, so in
+        # landscape it drops every control right of the portrait width as off-screen.
+        m = re.search(r"\bcur=(\d+)x(\d+)", self.shell("dumpsys", "window", "displays"))
+        if m:
+            return int(m.group(1)), int(m.group(2))
         out = self.shell("wm", "size")
         m = re.search(r"Override size:\s*(\d+)x(\d+)", out) or re.search(
             r"Physical size:\s*(\d+)x(\d+)", out
@@ -182,7 +191,7 @@ class Device:
         for src in (("dumpsys", "window"), ("dumpsys", "activity", "activities")):
             out = self.shell(*src)
             m = re.search(
-                r"(?:mCurrentFocus|mResumedActivity)[^\n]*?"
+                r"(?:mCurrentFocus|ResumedActivity)[^\n]*?"  # topResumedActivity= since API 31
                 r"([A-Za-z0-9_.]+/[A-Za-z0-9_.$]+)",
                 out,
             )
@@ -385,8 +394,10 @@ def snapshot(dev: Device, limit: int) -> tuple[list[Node], int, int, int, str]:
     act = dev.current()
     try:
         path = cache_path(dev.serial)
-        # holds on-screen text, which can include personal data
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # Holds on-screen text, which can include personal data. O_NOFOLLOW: on a shared
+        # /tmp a planted symlink would otherwise send this write to another file.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
         with os.fdopen(fd, "w") as fh:
             json.dump(
                 {
@@ -579,6 +590,20 @@ def cmd_tap(dev: Device, a) -> int:
     return 0
 
 
+def input_chunks(value: str) -> list[str]:
+    """Arguments for `input text`, one call each.
+
+    The device turns `%s` into a space and leaves every other `%` alone (there is no
+    `%%` escape), so a space becomes `%s` and a literal "%s" is split across two calls.
+    """
+    first, *rest = value.split("%s")
+    chunks = [first]
+    for part in rest:
+        chunks[-1] += "%"
+        chunks.append("s" + part)
+    return [c.replace(" ", "%s") for c in chunks]
+
+
 def cmd_type(dev: Device, a) -> int:
     non_ascii = [c for c in a.value if ord(c) > 127]
     if non_ascii:
@@ -595,11 +620,10 @@ def cmd_type(dev: Device, a) -> int:
         dev.shell("input", "tap", str(x), str(y))
         time.sleep(1.2)  # a field that has not focused yet swallows the keystrokes
         print(f"focused {what}")
-    # `input text` splits on spaces and interprets %; encode both.
-    payload = a.value.replace("%", "%%").replace(" ", "%s")
-    out = dev.shell("input", "text", payload)
-    if "Exception" in out:
-        die(f"input text failed on device: {out.strip().splitlines()[0]}")
+    for chunk in input_chunks(a.value):
+        out = dev.shell("input", "text", chunk)
+        if "Exception" in out:
+            die(f"input text failed on device: {out.strip().splitlines()[0]}")
     print(f"typed {a.value!r}")
     return 0
 
@@ -911,6 +935,56 @@ def self_test() -> int:
     check("match falls back to substring", bool(match(els, text="connected")))
     check("match on absorbed child text still resolves", bool(match(els, text="Wi-Fi")))
     check("resource-id is shortened past the slash", any(n.rid == "email" for n in els))
+
+    # Fake transport: no adb binary, no device. `wm size` answers in portrait on purpose.
+    class FakeDevice(Device):
+        def __init__(self, stdout="", stderr="", rc=0):
+            self.adb, self.serial, self.reply = "adb", "selftest", (stdout, stderr, rc)
+
+        def run(self, *args, binary=False, timeout=0):
+            out = "Physical size: 1080x2400" if args[1:3] == ("wm", "size") else self.reply[0]
+            return subprocess.CompletedProcess(args, self.reply[2], out, self.reply[1])
+
+    landscape = FakeDevice("  init=1080x2400 420dpi cur=2400x1080 app=2337x1080")
+    check("landscape uses the rotated size", landscape.screen_size() == (2400, 1080))
+    check("wm size is the fallback", FakeDevice().screen_size() == (1080, 2400))
+    right = FIXTURE.replace("[0,400][1080,500]", "[2000,400][2300,500]")
+    check(
+        "a control on the right of a landscape screen is kept",
+        any(n.desc == "Email" for n in parse(right, *landscape.screen_size())),
+    )
+    modern = FakeDevice("  topResumedActivity=ActivityRecord{1 u0 a.b/.Main t9}")
+    check("current() reads topResumedActivity", modern.current() == "a.b/.Main")
+
+    def exits(fn) -> bool:
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                fn()
+        except SystemExit:
+            return True
+        return False
+
+    offline = FakeDevice(stderr="error: device offline\n", rc=1)
+    check("an offline device is an error, not a tap", exits(lambda: offline.shell("input", "tap")))
+    check("a failing device command is not", FakeDevice(rc=1).shell("pidof", "x") == "")
+
+    def typed(args: str) -> str:
+        """What InputShellCommand.sendText types for one argument."""
+        buf, esc, i = list(args), False, 0
+        while i < len(buf):
+            if esc:
+                esc = False
+                if buf[i] == "s":
+                    buf[i] = " "
+                    i -= 1
+                    del buf[i]
+            esc = esc or buf[i] == "%"
+            i += 1
+        return "".join(buf)
+
+    for value in ("100% off", "50%", "a b", "%s", "x%sy %s", "%%"):
+        got = "".join(typed(c) for c in input_chunks(value))
+        check(f"type {value!r} arrives unchanged", got == value)
 
     print(
         f"RESULT: {'ok' if not fails else 'fail'} ({len(fails)} failed)" if fails else "RESULT: ok"

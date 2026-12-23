@@ -110,6 +110,9 @@ Run as `python3 "${CLAUDE_SKILL_DIR}/scripts/profile.py" <cmd> <pkg>`.
   embeds package/activity/thread strings — treat it as sensitive.
 - **`am start -W` needs the right launcher activity.** The skill auto-resolves it;
   pass `--activity pkg/.Comp` if the app has an unusual entry point.
+- **The jank verdict is a rule of thumb.** The 1% and 5% lines are this skill's own.
+  Play's vitals flag something else: sessions where over 50% of frames miss their
+  deadline, or over 0.1% take longer than 700 ms.
 - **PSS vs RSS:** the memory numbers are PSS categories from `dumpsys meminfo`
   (Java/Native are PSS heap buckets, not allocated-heap or USS); PSS is the
   standard per-app RAM cost, RSS over-counts shared memory. Watch PSS growth
@@ -123,5 +126,6 @@ Run as `python3 "${CLAUDE_SKILL_DIR}/scripts/profile.py" <cmd> <pkg>`.
 - `scripts/profile.py` — startup, frames, memory, dexopt, trace, `--self-test`
   (offline: parses/classifies `am start -W`, gfxinfo, meminfo, dexopt output — no
   device).
-- `references/deep-profiling.md` — Perfetto trace analysis (trace_processor SQL),
-  the profileable/debuggable/root matrix, and what each unlocks.
+- `references/deep-profiling.md` — the slow-start limits for cold, warm and hot
+  starts, Perfetto trace analysis (trace_processor SQL), the
+  profileable/debuggable/root matrix, and what each unlocks.

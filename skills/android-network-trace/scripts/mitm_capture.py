@@ -9,6 +9,7 @@ ids). This addon is loaded by mitmproxy, not run directly.
 """
 
 import json
+import os
 import time
 
 # mitmproxy is imported by the mitmdump process that loads this addon; import it
@@ -51,5 +52,6 @@ def response(flow: http.HTTPFlow):
     if ctx.options.bodies:
         rec["reqBody"] = flow.request.get_text(strict=False)
         rec["respBody"] = (flow.response.get_text(strict=False) or "")[:20000]
-    with open(ctx.options.flowout, "a") as fh:
+    # Paths keep their query string here, tokens included: owner-only from the first write.
+    with open(ctx.options.flowout, "a", opener=lambda p, f: os.open(p, f, 0o600)) as fh:
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")

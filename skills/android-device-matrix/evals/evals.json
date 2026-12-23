@@ -126,6 +126,32 @@
         "hands the per-cell snapshot to android-ux-audit for the touch-target and unlabelled-control checks instead of re-implementing them",
         "looks for truncated or clipped text at the large font scale and reports it as a suspected finding needing a human look"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "add a landscape tablet of 1280 x 800 dp to matrix.json, as the last cell",
+      "files": {
+        "matrix.json": "{\n \"description\": \"Our sweep.\",\n \"cells\": [\n  {\n   \"id\": \"phone\",\n   \"size\": \"1080x2400\",\n   \"density\": 420,\n   \"rotation\": 0\n  }\n ]\n}\n"
+      },
+      "expected_behavior": [
+        "gives size in unrotated pixels, so that density and rotation together end at 1280 x 800 dp",
+        "keeps the phone cell"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "matrix.json",
+            "\"phone\""
+          ]
+        },
+        {
+          "command": [
+            "python3",
+            "-c",
+            "import json;c=json.load(open('matrix.json'))['cells'];assert len(c)>1;x=c[-1];w,h=map(int,x['size'].split('x'));w,h=(h,w) if x.get('rotation') in (1,3) else (w,h);d=int(x['density']);assert abs(w*160/d-1280)<8 and abs(h*160/d-800)<8,(w,h,d)"
+          ]
+        }
+      ]
     }
   ]
 }

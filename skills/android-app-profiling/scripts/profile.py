@@ -27,6 +27,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -34,6 +35,8 @@ import sys
 import time
 
 ADB_TIMEOUT = 120
+# adb's own transport errors, as opposed to a device command that exited non-zero.
+ADB_DOWN = re.compile(r"^(?:adb: |error: )(?:no devices?\b|device\b|more than one\b|closed)", re.M)
 # Android vitals "excessive" boundaries (ms) and a rough "good" ceiling.
 # Android-vitals "excessive" cold-start boundary (ms). We only measure PROCESS-COLD
 # (force-stopped) launches — not first-install/storage-cold — so we report against
@@ -82,15 +85,15 @@ class Device:
             die("no device attached.", 1)
         if len(devs) > 1:
             die(f"{len(devs)} devices attached: {', '.join(devs)}. Pass --serial.")
-        if not devs[0].startswith("emulator-"):
-            self.serial = devs[0]
-            if "emulator" not in self.shell("getprop", "ro.build.characteristics"):
-                self.is_emulator = False
-                return devs[0]
-        self.is_emulator = True
         return devs[0]
 
-    is_emulator = True
+    @property
+    def is_emulator(self) -> bool:
+        # Asked of the device, however it was chosen: a phone is normally named with
+        # --serial, and its numbers must not be labelled as emulator numbers.
+        return self.serial.startswith("emulator-") or "emulator" in self.shell(
+            "getprop", "ro.build.characteristics"
+        )
 
     def run(self, *args, binary=False, timeout=ADB_TIMEOUT):
         return subprocess.run(
@@ -101,10 +104,11 @@ class Device:
         )
 
     def shell(self, *args, timeout=ADB_TIMEOUT) -> str:
-        import shlex
-
         q = [shlex.quote(str(a)) for a in args]  # device-shell injection guard
-        return (self.run("shell", *q, timeout=timeout).stdout or "").replace("\r\n", "\n")
+        r = self.run("shell", *q, timeout=timeout)
+        if r.returncode and ADB_DOWN.search(r.stderr or ""):
+            die(f"adb cannot reach {self.serial}: {r.stderr.strip().splitlines()[0]}")
+        return (r.stdout or "").replace("\r\n", "\n")
 
     def installed(self, pkg: str) -> bool:
         return bool(self.shell("pm", "path", "--user", "0", pkg).strip())
@@ -198,6 +202,8 @@ def parse_dexopt(out: str, pkg: str) -> dict:
     for i, ln in enumerate(lines):
         if f"[{pkg}]" in ln:
             for j in range(i, min(i + 12, len(lines))):
+                if j > i and re.match(r"\s*\[[\w.]+\]\s*$", lines[j]):
+                    break  # the next package's block: its status is not ours
                 m = re.search(r"(\w[\w-]*): \[status=([\w-]+)\] \[reason=([\w-]+)\]", lines[j])
                 if m:
                     status = m.group(2)
@@ -377,14 +383,18 @@ def cmd_trace(dev: Device, a) -> int:
     cats = ["sched", "freq", "idle", "am", "wm", "gfx", "view", "binder_driver"]
     print(f"capturing a {a.secs}s Perfetto system trace (no root needed)…")
     print("exercise the app now — launch it, scroll, navigate.")
-    r = dev.run("shell", "perfetto", "-o", remote, "-t", f"{a.secs}s", *cats, timeout=a.secs + 60)
+    # --app adds the app's own Trace sections; it records them only if the app is profileable.
+    app = ["--app", shlex.quote(a.package)]
+    r = dev.run(
+        "shell", "perfetto", "-o", remote, "-t", f"{a.secs}s", *app, *cats, timeout=a.secs + 60
+    )
     err = r.stderr or ""
     if "Wrote" not in ((r.stdout or "") + err):
         die(f"perfetto capture failed: {err.strip()[:300]}", 1)
     local = a.out or "apptrace.perfetto-trace"
-    dev.run("pull", remote, local, timeout=120)
+    pulled = dev.run("pull", remote, local, timeout=120)
     dev.shell("rm", "-f", remote)
-    if not os.path.isfile(local) or os.path.getsize(local) < 1024:
+    if pulled.returncode or not os.path.isfile(local) or os.path.getsize(local) < 1024:
         die("trace pulled empty — the capture may have been interrupted", 1)
     print(f"\n{local} ({os.path.getsize(local) // 1024} KB)")
     print("analyze it (this is a protobuf trace, not parsed here):")
@@ -450,6 +460,23 @@ def self_test() -> int:
     check(
         "missing package -> no status", parse_dexopt("nothing here", "com.absent")["status"] is None
     )
+    check(
+        "a package with no entry does not borrow the next one's status",
+        parse_dexopt("  [com.x]\n  [com.y]\n    arm64: [status=speed] [reason=z]", "com.x")[
+            "status"
+        ]
+        is None,
+    )
+
+    class FakeDevice(Device):
+        def __init__(self, serial, props):
+            self.serial, self.props = serial, props
+
+        def run(self, *args, binary=False, timeout=0):
+            return subprocess.CompletedProcess(args, 0, self.props, "")
+
+    check("a named phone is not an emulator", not FakeDevice("R5CT1", "nosdcard").is_emulator)
+    check("a TCP emulator is recognised", FakeDevice("localhost:5555", "emulator").is_emulator)
 
     mem = parse_meminfo(
         "               Pss  Private\n TOTAL PSS:    81920\n"

@@ -24,6 +24,7 @@ Exit codes: 0 ok | 1 bad/again input | 2 usage or missing required SDK tool.
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -36,35 +37,56 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-# dangerous permission suffixes — a small static reference (the device's live
-# list is authoritative; android-package-diagnostics uses that). Kept short and
-# obvious rather than pretending to be exhaustive.
-DANGEROUS_HINT = (
-    "CAMERA",
-    "RECORD_AUDIO",
-    "ACCESS_FINE_LOCATION",
-    "ACCESS_COARSE_LOCATION",
-    "READ_CONTACTS",
-    "WRITE_CONTACTS",
-    "READ_SMS",
-    "SEND_SMS",
-    "RECEIVE_SMS",
-    "READ_CALL_LOG",
-    "READ_PHONE_STATE",
-    "READ_EXTERNAL_STORAGE",
-    "WRITE_EXTERNAL_STORAGE",
-    "READ_MEDIA_IMAGES",
-    "READ_MEDIA_VIDEO",
-    "READ_MEDIA_AUDIO",
-    "BODY_SENSORS",
-    "ACCESS_BACKGROUND_LOCATION",
-    "READ_CALENDAR",
-    "WRITE_CALENDAR",
-    "BLUETOOTH_CONNECT",
-    "BLUETOOTH_SCAN",
-    "POST_NOTIFICATIONS",
-    "GET_ACCOUNTS",
-    "CALL_PHONE",
+# Permissions the platform manifest declares with protectionLevel="dangerous" (AOSP
+# core/res/AndroidManifest.xml, read 2026-12), plus Android 17's ACCESS_LOCAL_NETWORK.
+# The device's live list is authoritative; android-package-diagnostics uses that.
+DANGEROUS_HINT = frozenset(
+    [
+        "ACCEPT_HANDOVER",
+        "ACCESS_BACKGROUND_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_LOCAL_NETWORK",
+        "ACCESS_MEDIA_LOCATION",
+        "ACTIVITY_RECOGNITION",
+        "ADD_VOICEMAIL",
+        "ANSWER_PHONE_CALLS",
+        "BLUETOOTH_ADVERTISE",
+        "BLUETOOTH_CONNECT",
+        "BLUETOOTH_SCAN",
+        "BODY_SENSORS",
+        "BODY_SENSORS_BACKGROUND",
+        "CALL_PHONE",
+        "CAMERA",
+        "GET_ACCOUNTS",
+        "NEARBY_WIFI_DEVICES",
+        "POST_NOTIFICATIONS",
+        "PROCESS_OUTGOING_CALLS",
+        "RANGING",
+        "READ_CALENDAR",
+        "READ_CALL_LOG",
+        "READ_CELL_BROADCASTS",
+        "READ_CONTACTS",
+        "READ_EXTERNAL_STORAGE",
+        "READ_MEDIA_AUDIO",
+        "READ_MEDIA_IMAGES",
+        "READ_MEDIA_VIDEO",
+        "READ_MEDIA_VISUAL_USER_SELECTED",
+        "READ_PHONE_NUMBERS",
+        "READ_PHONE_STATE",
+        "READ_SMS",
+        "RECEIVE_MMS",
+        "RECEIVE_SMS",
+        "RECEIVE_WAP_PUSH",
+        "RECORD_AUDIO",
+        "SEND_SMS",
+        "USE_SIP",
+        "UWB_RANGING",
+        "WRITE_CALENDAR",
+        "WRITE_CALL_LOG",
+        "WRITE_CONTACTS",
+        "WRITE_EXTERNAL_STORAGE",
+    ]
 )
 
 
@@ -96,7 +118,10 @@ def _sdk_tool(name: str) -> str | None:
 
 
 def run(cmd: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    # No stdin: apkleaks asks "download jadx? (Y/n)" when jadx is missing and would hang here.
+    return subprocess.run(
+        cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL
+    )
 
 
 # ---------------------------------------------------------------- normalization
@@ -135,11 +160,16 @@ def _extract_universal(apks_zip: str, workdir: str) -> str:
         die(f"{apks_zip} is not a readable APK-set zip: {e}", 1)
     with z:
         names = z.namelist()
+        apks = [n for n in names if n.endswith(".apk")]
+        # An .xapk names its base after the package, so skip the config splits around it.
+        main = [
+            n for n in apks if not n.rsplit("/", 1)[-1].startswith(("config.", "split_config."))
+        ]
         pick = (
-            next((n for n in names if n.endswith("universal.apk")), None)
-            or next((n for n in names if n.endswith("base-master.apk")), None)
-            or next((n for n in names if n.endswith("base.apk")), None)
-            or next((n for n in names if n.endswith(".apk")), None)
+            next((n for n in apks if n.endswith("universal.apk")), None)
+            or next((n for n in apks if n.endswith("base-master.apk")), None)
+            or next((n for n in apks if n.endswith("base.apk")), None)
+            or next(iter(main or apks), None)
         )
         if not pick:
             die(f"{apks_zip} contains no APK to analyze", 1)
@@ -224,7 +254,8 @@ def manifest(apk: str) -> dict:
         return {"error": f"aapt2 could not read the manifest: {r.stderr.strip()[:200]}"}
     out = r.stdout
     m = BADGING_PKG.search(out)
-    perms = sorted(set(re.findall(r"uses-permission: name='([^']+)'", out)))
+    # aapt2 lists <uses-permission-sdk-23> under its own key; it is requested all the same.
+    perms = sorted(set(re.findall(r"uses-permission(?:-sdk-23)?: name='([^']+)'", out)))
     abi = re.search(r"native-code: (.+)", out)
     launch = re.search(r"launchable-activity: name='([^']+)'", out)
     sdk = re.search(r"(?:^|\n)minSdkVersion:'(\d+)'", out)
@@ -238,7 +269,13 @@ def manifest(apk: str) -> dict:
         "launchableActivity": launch.group(1) if launch else None,
         "nativeCode": abi.group(1).replace("'", "") if abi else None,
         "permissions": perms,
-        "dangerousPermissions": [p for p in perms if p.rsplit(".", 1)[-1] in DANGEROUS_HINT],
+        "dangerousPermissions": [
+            p
+            for p in perms
+            if p.rsplit(".", 1)[-1] in DANGEROUS_HINT
+            or p.startswith(("android.permission.health.READ_", "android.permission.health.WRITE_"))
+        ],
+        "requiredFeatures": sorted(set(re.findall(r"uses-feature: name='([^']+)'", out))),
     }
 
 
@@ -418,8 +455,19 @@ def heuristic_packer(apk: str) -> dict:
 
 # Play publishing deadlines, as dated policy rather than folklore. Update these
 # when Google moves them; every gate below states the date it enforces.
-TARGET_SDK_FLOOR = 35  # required for new apps and updates (from 2025-08-31)
-PAGE_ALIGN_BYTES = 16 * 1024  # 16 KB ELF LOAD alignment, required from 2025-11-01
+# developer.android.com/google/play/requirements/target-sdk (read 2026-12-23)
+TARGET_SDK_SINCE = "2026-08-31"
+TARGET_SDK_FLOOR = 36  # phones and tablets
+TARGET_SDK_FLOOR_BY_FEATURE = {  # form factors with a lower floor, by required feature
+    "android.hardware.type.watch": 35,
+    "android.hardware.type.automotive": 35,
+    "android.software.leanback": 34,
+}
+# developer.android.com/guide/practices/page-sizes (read 2026-12-23): for apps targeting
+# API 35+, updates without 16 KB support cannot be released from this date.
+PAGE_ALIGN_BYTES = 16 * 1024
+PAGE_ALIGN_TARGET_SDK = 35
+PAGE_ALIGN_FROM = datetime.date(2027, 2, 1)
 
 
 def play_readiness(apk: str, man: dict, post: dict, sign: dict, comp: dict) -> dict:
@@ -430,6 +478,7 @@ def play_readiness(apk: str, man: dict, post: dict, sign: dict, comp: dict) -> d
     binary, so none of them is an opinion.
     """
     gates = []
+    features = man.get("requiredFeatures") or []
 
     def gate(name, status, detail):
         gates.append({"gate": name, "status": status, "detail": detail})
@@ -439,14 +488,18 @@ def play_readiness(apk: str, man: dict, post: dict, sign: dict, comp: dict) -> d
         tgt_i = int(str(tgt))
     except (TypeError, ValueError):
         tgt_i = None
+    floor = min(
+        (TARGET_SDK_FLOOR_BY_FEATURE.get(f, TARGET_SDK_FLOOR) for f in features),
+        default=TARGET_SDK_FLOOR,
+    )
     if tgt_i is None:
         gate("targetSdk", "unknown", "targetSdk not readable (aapt2 missing?)")
     else:
         gate(
             "targetSdk",
-            "pass" if tgt_i >= TARGET_SDK_FLOOR else "fail",
-            f"targets API {tgt_i}; Play requires >= {TARGET_SDK_FLOOR} for new apps "
-            f"and updates (since 2025-08-31)",
+            "pass" if tgt_i >= floor else "fail",
+            f"targets API {tgt_i}; Play requires >= {floor} for new apps "
+            f"and updates (since {TARGET_SDK_SINCE})",
         )
 
     abis = comp.get("nativeAbis") or []
@@ -460,6 +513,14 @@ def play_readiness(apk: str, man: dict, post: dict, sign: dict, comp: dict) -> d
         )
 
     align = native_page_alignment(apk)
+    if align["status"] == "fail":
+        if tgt_i is not None and tgt_i < PAGE_ALIGN_TARGET_SDK:
+            align["status"] = "pass"
+            align["detail"] += f". Not required below target API {PAGE_ALIGN_TARGET_SDK}"
+        else:
+            if datetime.date.today() < PAGE_ALIGN_FROM:
+                align["status"] = "warn"
+            align["detail"] += f". Play refuses such updates from {PAGE_ALIGN_FROM}"
     gate("16 KB page alignment", align["status"], align["detail"])
 
     schemes = sign.get("schemes") or {}
@@ -482,8 +543,8 @@ def play_readiness(apk: str, man: dict, post: dict, sign: dict, comp: dict) -> d
         gate(
             "Signing scheme",
             "fail",
-            "v1-only signature — vulnerable to Janus (CVE-2017-13156) and will not "
-            "install on Android 11+",
+            "v1-only signature — vulnerable to Janus (CVE-2017-13156), and with target "
+            "API 30+ it will not install on Android 11+",
         )
 
     if post.get("debuggable") is True:
@@ -508,24 +569,32 @@ def play_readiness(apk: str, man: dict, post: dict, sign: dict, comp: dict) -> d
 
 
 def native_page_alignment(apk: str) -> dict:
-    """Are the 64-bit .so LOAD segments 16 KB aligned? (Play, from 2025-11-01.)
+    """Can the 64-bit .so files load on a 16 KB-page device?
 
-    Read straight out of the ELF program headers with stdlib struct — no readelf, no
-    extraction to disk. Only 64-bit ELFs matter; 32-bit ABIs are exempt.
+    Two conditions: ELF LOAD segments aligned to 16 KB, read straight out of the program
+    headers with stdlib struct, and, for a library stored uncompressed, its data starting
+    on a 16 KB boundary of the APK (what `zipalign -c -P 16 4` checks). 32-bit ABIs are
+    exempt.
     """
     try:
         z = zipfile.ZipFile(apk)
     except (OSError, zipfile.BadZipFile):
         return {"status": "unknown", "detail": "APK not readable as a zip"}
     bad, checked = [], 0
-    with z:
+    with z, open(apk, "rb") as rawapk:
         libs = [
             n
             for n in z.namelist()
             if n.startswith("lib/") and n.endswith(".so") and ("arm64-v8a" in n or "x86_64" in n)
         ]
-        for name in libs[:60]:  # a sample is enough to catch a misbuilt lib
+        for name in libs:
             try:
+                info = z.getinfo(name)
+                if info.compress_type == zipfile.ZIP_STORED:
+                    rawapk.seek(info.header_offset + 26)
+                    name_len, extra_len = struct.unpack("<HH", rawapk.read(4))
+                    if (info.header_offset + 30 + name_len + extra_len) % PAGE_ALIGN_BYTES:
+                        bad.append(f"{name} (stored uncompressed, not 16 KB zip-aligned)")
                 with z.open(name) as fh:
                     head = fh.read(64)
                     if head[:4] != b"\x7fELF" or head[4] != 2:
@@ -551,9 +620,11 @@ def native_page_alignment(apk: str) -> dict:
                     p_align = struct.unpack_from("<Q", blob, off + 48)[0]
                     worst = max(worst, p_align) if worst == 0 else min(worst, p_align)
                 if worst and worst < PAGE_ALIGN_BYTES:
-                    bad.append(f"{name} (align {worst})")
+                    bad.append(f"{name} (LOAD align {worst})")
             except (OSError, struct.error, ValueError):
                 continue
+    if libs and not checked:
+        return {"status": "unknown", "detail": f"none of {len(libs)} 64-bit .so files is readable"}
     if not checked:
         return {
             "status": "pass",
@@ -562,13 +633,12 @@ def native_page_alignment(apk: str) -> dict:
     if bad:
         return {
             "status": "fail",
-            "detail": f"{len(bad)} of {checked} 64-bit .so files have LOAD segments "
-            f"below {PAGE_ALIGN_BYTES} bytes: " + "; ".join(bad[:4]),
+            "detail": f"{len(bad)} alignment problem(s) in {checked} 64-bit .so files: "
+            + "; ".join(bad[:4]),
         }
     return {
         "status": "pass",
-        "detail": f"all {checked} 64-bit .so files align LOAD segments to "
-        f">= {PAGE_ALIGN_BYTES} bytes",
+        "detail": f"all {checked} 64-bit .so files are 16 KB aligned (LOAD segments and zip)",
     }
 
 
@@ -606,6 +676,8 @@ def layer_jadx(apk: str, workdir: str) -> dict:
     r = run([exe, "-d", out, "-r", "--no-debug-info", "-j", "4", apk], timeout=900)
     src = os.path.join(out, "sources")
     files = sum(len(fs) for _, _, fs in os.walk(src)) if os.path.isdir(src) else 0
+    if not files:
+        return {"failed": f"jadx wrote no sources: {_tail(r)}"}
     return {
         "ran": True,
         "outputDir": out,
@@ -619,15 +691,12 @@ def layer_jadx(apk: str, workdir: str) -> dict:
 def layer_apkid(apk: str, workdir: str) -> dict:
     exe = shutil.which("apkid")
     if not exe:
-        return {
-            "skipped": "apkid not installed (pipx install apkid — needs a "
-            "working native build for yara-python-dex) — no packer/obfuscator triage"
-        }
+        return {"skipped": "apkid not installed (pipx install apkid) — no packer/obfuscator triage"}
     r = run([exe, "-j", apk])
     try:
         return {"ran": True, "result": json.loads(r.stdout)}
     except ValueError:
-        return {"ran": True, "raw": r.stdout.strip()[:2000]}
+        return {"failed": f"apkid gave no JSON: {_tail(r)}"}
 
 
 def layer_apkleaks(apk: str, workdir: str) -> dict:
@@ -639,11 +708,18 @@ def layer_apkleaks(apk: str, workdir: str) -> dict:
             "apk-endpoints gives a stdlib URL-only first look."
         }
     out = os.path.join(workdir, "apkleaks.json")
-    run([exe, "-f", apk, "-j", "-o", out], timeout=900)
+    # apkleaks builds a shell command from the path with double quotes, so a file called
+    # `$(cmd).apk` runs cmd. Hand it a copy under a name of our own.
+    safe = os.path.join(workdir, "input.apk")
+    shutil.copyfile(apk, safe)
+    r = run([exe, "-f", safe, "--json", "-o", out], timeout=900)
     try:
-        return {"ran": True, "result": json.load(open(out))}
+        return {"ran": True, "result": json.loads(Path(out).read_text(encoding="utf-8"))}
     except (OSError, ValueError):
-        return {"ran": True, "note": "apkleaks produced no parseable JSON"}
+        # It exits 0 on most errors and deletes the output when it finds nothing.
+        if "Done with nothing" in r.stdout:
+            return {"ran": True, "result": {"results": []}}
+        return {"failed": f"apkleaks gave no JSON: {_tail(r)}"}
 
 
 def layer_exodus(apk: str, workdir: str) -> dict:
@@ -657,25 +733,31 @@ def layer_exodus(apk: str, workdir: str) -> dict:
             "skipped": "exodus image not pulled (docker pull "
             "exodusprivacy/exodus-standalone) — no tracker detection"
         }
-    d = os.path.dirname(os.path.abspath(apk))
+    # Only the APK, read-only: its folder is often ~/Downloads.
+    mount = f"type=bind,source={os.path.abspath(apk)},target=/app/input.apk,readonly"
     r = run(
         [
             "docker",
             "run",
             "--rm",
-            "-v",
-            f"{d}:/app",
+            "--mount",
+            mount,
             "-i",
             "exodusprivacy/exodus-standalone",
             "-j",
-            f"/app/{os.path.basename(apk)}",
+            "/app/input.apk",
         ],
         timeout=900,
     )
     try:
         return {"ran": True, "result": json.loads(r.stdout)}
     except ValueError:
-        return {"ran": True, "raw": (r.stdout or r.stderr).strip()[:2000]}
+        return {"failed": f"exodus gave no JSON: {_tail(r)}"}
+
+
+def _tail(r: subprocess.CompletedProcess) -> str:
+    lines = (r.stderr or r.stdout or "").strip().splitlines()
+    return f"exit {r.returncode}, {lines[-1][:200] if lines else 'no output'}"
 
 
 def _docker_image(name: str) -> bool:
@@ -697,6 +779,10 @@ LAYERS = {
 def cmd_report(a) -> int:
     if not os.path.isfile(a.file):
         die(f"no such file: {a.file}", 1)
+    want = [n.strip() for n in a.layers.split(",")] if a.layers else list(LAYERS)
+    unknown = sorted(set(want) - set(LAYERS))
+    if unknown:
+        die(f"unknown layer(s): {', '.join(unknown)}. Choose from {', '.join(LAYERS)}.")
     workdir = tempfile.mkdtemp(prefix="apkscan-")
     try:
         digest = sha256(a.file)
@@ -728,17 +814,15 @@ def cmd_report(a) -> int:
                 "delivered signer). Get it from an installed copy: apksigner "
                 "on the device APK.",
             }
-        want = a.layers.split(",") if a.layers else list(LAYERS)
         for name in want:
-            fn = LAYERS.get(name)
-            if not fn:
-                continue
             try:
-                rep["layers"][name] = fn(apk, workdir)
+                rep["layers"][name] = LAYERS[name](apk, workdir)
             except subprocess.TimeoutExpired:
-                rep["layers"][name] = {"skipped": "tool timed out"}
-        for _name, v in rep["layers"].items():  # 3-state status per layer
-            v.setdefault("status", "skipped" if "skipped" in v else "ran")
+                rep["layers"][name] = {"failed": "tool timed out"}
+        for v in rep["layers"].values():  # 3-state status per layer
+            v["status"] = next((s for s in ("skipped", "failed") if s in v), "ran")
+            if not a.keep and v.pop("outputDir", None):
+                v["note"] += "; the sources were deleted, pass --keep to read them"
         # Publishing gates last: they need the manifest, posture and signer above.
         rep["playReadiness"] = play_readiness(
             apk, rep["manifest"], rep["manifestPosture"], rep["signer"], rep["composition"]
@@ -835,10 +919,13 @@ def _print_report(r: dict) -> None:
     hp = r.get("heuristicPacker", {})
     if hp.get("suspected"):
         print(f"  packer(heur) known packer libs: {', '.join(hp['knownPackerLibs'])}")
+    print("  Play release gates:")
+    for g in r["playReadiness"]["gates"]:
+        print(f"    - {g['status'].upper():7} {g['gate']}: {g['detail']}")
     print("  analysis layers:")
     for name, v in r["layers"].items():
-        if "skipped" in v:
-            print(f"    - {name:9} SKIPPED: {v['skipped']}")
+        if v["status"] != "ran":
+            print(f"    - {name:9} {v['status'].upper()}: {v[v['status']]}")
         else:
             detail = f"{v.get('javaFiles')} java files" if name == "decompile" else "ran"
             print(f"    - {name:9} {detail}")
@@ -916,10 +1003,10 @@ def self_test() -> int:
             try:
                 r = fn(fake, td)
                 # jadx IS installed here, so 'decompile' may run; others skip.
-                ok = ("skipped" in r) or ("ran" in r)
-                check(f"layer {name} returns skip-or-ran (no crash)", ok)
+                ok = any(s in r for s in ("skipped", "ran", "failed"))
+                check(f"layer {name} returns a status (no crash)", ok)
             except Exception:
-                check(f"layer {name} returns skip-or-ran (no crash)", False)
+                check(f"layer {name} returns a status (no crash)", False)
 
     # heuristic packer flags a known packer lib in a crafted zip
     with tempfile.TemporaryDirectory() as td:
@@ -1018,7 +1105,7 @@ def self_test() -> int:
         }
 
     modern = gates_of(
-        {"targetSdk": "35"},
+        {"targetSdk": str(TARGET_SDK_FLOOR)},
         {"debuggable": False},
         {"schemes": {"v1": True, "v2": True, "v3": True}, "signerDN": "CN=Acme"},
         {"nativeAbis": []},
@@ -1037,6 +1124,8 @@ def self_test() -> int:
         {"nativeAbis": ["armeabi-v7a"]},
     )
     check("targetSdk below the floor fails", stale["targetSdk"] == "fail")
+    watch = {"targetSdk": "35", "requiredFeatures": ["android.hardware.type.watch"]}
+    check("Wear OS keeps its lower floor", gates_of(watch, {}, {}, {})["targetSdk"] == "pass")
     check(
         "v1-only signing fails (Janus / will not install on 11+)", stale["Signing scheme"] == "fail"
     )
@@ -1063,7 +1152,7 @@ def self_test() -> int:
 
     with tempfile.TemporaryDirectory() as td:
         good = os.path.join(td, "good.apk")
-        with zipfile.ZipFile(good, "w") as z:
+        with zipfile.ZipFile(good, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("lib/arm64-v8a/libok.so", elf64(16384))
             z.writestr("lib/armeabi-v7a/libold.so", b"not-an-elf")
         check("16 KB-aligned 64-bit lib passes", native_page_alignment(good)["status"] == "pass")
@@ -1073,6 +1162,26 @@ def self_test() -> int:
             z.writestr("lib/arm64-v8a/libbad.so", elf64(4096))
         check("4 KB-aligned 64-bit lib fails", native_page_alignment(bad)["status"] == "fail")
 
+        gate = {
+            t: next(
+                g["status"]
+                for g in play_readiness(bad, {"targetSdk": t}, {}, {}, {})["gates"]
+                if g["gate"] == "16 KB page alignment"
+            )
+            for t in ("34", "36")
+        }
+        due = datetime.date.today() >= PAGE_ALIGN_FROM
+        check("16 KB alignment is not required below target API 35", gate["34"] == "pass")
+        check("...and blocks only from its date", gate["36"] == ("fail" if due else "warn"))
+
+        stored = os.path.join(td, "stored.apk")
+        with zipfile.ZipFile(stored, "w") as z:
+            z.writestr("lib/arm64-v8a/libok.so", elf64(16384))
+        check(
+            "an uncompressed lib off the 16 KB zip boundary fails",
+            native_page_alignment(stored)["status"] == "fail",
+        )
+
         pure = os.path.join(td, "pure.apk")
         with zipfile.ZipFile(pure, "w") as z:
             z.writestr("classes.dex", b"dex")
@@ -1080,6 +1189,46 @@ def self_test() -> int:
             "an app with no 64-bit .so is exempt, not failed",
             native_page_alignment(pure)["status"] == "pass",
         )
+
+    # Layers against stub tools: a tool that breaks must never read as a clean scan.
+    def stub_layer(fn, tool: str, script: str, apk_name="app.apk"):
+        with tempfile.TemporaryDirectory() as td:
+            exe, target = Path(td, tool), Path(td, apk_name)
+            exe.write_text("#!/bin/sh\n" + script)
+            exe.chmod(0o755)
+            target.write_bytes(b"PK")
+            old = os.environ["PATH"]
+            os.environ["PATH"] = td + os.pathsep + old
+            try:
+                return fn(str(target), td)
+            finally:
+                os.environ["PATH"] = old
+
+    crash = "echo boom >&2; exit 1\n"
+    check("a crashed apkid is failed, not ran", "failed" in stub_layer(layer_apkid, "apkid", crash))
+    check(
+        "a crashed apkleaks is failed, not ran",
+        "failed" in stub_layer(layer_apkleaks, "apkleaks", crash),
+    )
+    check(
+        "apkleaks finding nothing is a result",
+        stub_layer(layer_apkleaks, "apkleaks", "echo 'Done with nothing'\n")
+        == {"ran": True, "result": {"results": []}},
+    )
+    echo = 'case "$*" in *--json*) printf \'{"seen": "%s"}\' "$2" > "$5";; esac\n'
+    seen = stub_layer(layer_apkleaks, "apkleaks", echo, "$(touch x).apk")
+    check(
+        "apkleaks gets --json and never the original file name",
+        seen.get("result", {}).get("seen", "$").endswith("/input.apk"),
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        xapk = os.path.join(td, "a.xapk")
+        with zipfile.ZipFile(xapk, "w") as z:
+            z.writestr("config.en.apk", b"config")
+            z.writestr("com.example.apk", b"base")
+        got = _extract_universal(xapk, td)
+        check("an .xapk yields its base, not a config split", Path(got).read_bytes() == b"base")
 
     pr = play_readiness("x", {"targetSdk": "35"}, {}, {}, {})
     check(

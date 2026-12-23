@@ -48,6 +48,8 @@ ADB_TIMEOUT = 120
 SETTLE = 2.5  # seconds after a configuration change before observing
 CUTOUT_SETTLE = 6.0  # a resource-overlay change restarts SystemUI; give it room
 PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+# adb's own transport errors, as opposed to a device command that exited non-zero.
+ADB_DOWN = re.compile(r"^(?:adb: |error: )(?:no devices?\b|device\b|more than one\b|closed)", re.M)
 
 # Material 3 / Jetpack WindowSizeClass width buckets, in dp.
 SIZE_CLASSES = (
@@ -124,6 +126,13 @@ class Device:
             die("no device attached.", 2)
         if len(devs) > 1:
             die(f"{len(devs)} devices attached: {', '.join(devs)}. Pass --serial.")
+        if not devs[0].startswith("emulator-"):
+            self.serial = devs[0]
+            if "emulator" not in self.shell("getprop", "ro.build.characteristics"):
+                die(
+                    f"{devs[0]} looks like a physical device. A sweep changes its display, "
+                    f"radios and permissions, so a phone has to be named: --serial {devs[0]}"
+                )
         return devs[0]
 
     def run(self, *args, timeout=ADB_TIMEOUT):
@@ -138,7 +147,12 @@ class Device:
         # `adb shell` joins its args and runs them through the DEVICE's sh -- quote
         # each one so a stray ';' in a package name cannot execute on the device.
         quoted = [shlex.quote(str(a)) for a in args]
-        return (self.run("shell", *quoted, timeout=timeout).stdout or "").replace("\r\n", "\n")
+        r = self.run("shell", *quoted, timeout=timeout)
+        if r.returncode and ADB_DOWN.search(r.stderr or ""):
+            # Stopping here also keeps the state file: a restore that never reached the
+            # device must not delete the only record of its original settings.
+            die(f"adb cannot reach {self.serial}: {r.stderr.strip().splitlines()[0]}")
+        return (r.stdout or "").replace("\r\n", "\n")
 
     # -- configuration reads -------------------------------------------------
 
@@ -417,7 +431,8 @@ PROFILES = {
             {"id": "compact-sw360", "size": "1080x2400", "density": 480},
             {"id": "medium-sw600", "size": "1200x1920", "density": 320},
             {"id": "expanded-sw840", "size": "1680x2400", "density": 320},
-            {"id": "tablet-landscape", "size": "1920x1200", "density": 240, "rotation": 1},
+            # `wm size` sets the UNROTATED panel, so rotation 1 turns 1200x1920 into 1920x1200.
+            {"id": "tablet-landscape", "size": "1200x1920", "density": 240, "rotation": 1},
             {"id": "landscape", "rotation": 1},
             {"id": "dark-mode", "night": "yes"},
             {"id": "cutout-tall", "cutout": "tall"},
@@ -541,7 +556,8 @@ def find_uia() -> str | None:
 
 def snap(uia: str, serial: str, path: str) -> dict | None:
     r = subprocess.run(
-        [sys.executable, uia, "--serial", serial, "snap", "--json"],
+        # --all: the default stops at 50 rows, and an audit of half a screen reads as clean
+        [sys.executable, uia, "--serial", serial, "snap", "--json", "--all"],
         capture_output=True,
         text=True,
         timeout=ADB_TIMEOUT,
@@ -560,6 +576,21 @@ def snap(uia: str, serial: str, path: str) -> dict | None:
 # ---------------------------------------------------------------- detectors
 
 
+def native_crashes(dev: Device, pkg: str) -> set[str]:
+    """Header lines ("<date> <time> data_app_native_crash ...") of dropbox entries naming pkg.
+
+    DropBox keeps entries for days and cannot be cleared per cell, so a cell is only
+    charged with entries that were not there when it started.
+    """
+    out, header = set(), ""
+    for line in dev.shell("dumpsys", "dropbox", "--print", "data_app_native_crash").splitlines():
+        if "data_app_native_crash" in line:
+            header = line.strip()
+        if header and re.search(rf"{re.escape(pkg)}(?![\w.])", line):
+            out.add(header)
+    return out
+
+
 def detect(
     dev: Device,
     pkg: str,
@@ -569,6 +600,7 @@ def detect(
     foreground: tuple[bool, str] = (True, ""),
     rotation_want: int | None = None,
     rotation_got: int | None = None,
+    native_before: set[str] | None = None,
 ) -> list[dict]:
     """Findings for one cell.
 
@@ -597,7 +629,7 @@ def detect(
     # Crashes land in the crash buffer; ANRs and process deaths are only in the
     # events buffer; native crashes are in neither and only reach dropbox.
     crash = dev.shell("logcat", "-d", "-b", "crash")
-    if pkg in crash and "FATAL EXCEPTION" in crash:
+    if "FATAL EXCEPTION" in crash and re.search(rf"Process: {re.escape(pkg)}(?![\w.])", crash):
         first = next((ln for ln in crash.splitlines() if "FATAL EXCEPTION" in ln), "").strip()
         add(
             "crash",
@@ -610,8 +642,7 @@ def detect(
         if "am_anr" in line and pkg in line:
             add("anr", "hard", "measured", f"am_anr for {pkg}: {line.strip()[:160]}")
             break
-    drop = dev.shell("dumpsys", "dropbox", "--print", "data_app_native_crash")
-    if pkg in drop:
+    if native_crashes(dev, pkg) - (native_before or set()):
         add(
             "native_crash",
             "hard",
@@ -787,7 +818,8 @@ def apply_denial(dev: Device, deny: str, state: dict, pkg: str) -> list[str]:
         dev.shell("cmd", "connectivity", "airplane-mode", "enable")
         return []
     if deny in ("wifi", "data"):
-        prior = "enable"  # both default on for a booted emulator; recorded anyway
+        key = {"wifi": "wifi_on", "data": "mobile_data"}[deny]
+        prior = "disable" if dev.setting("global", key) == "0" else "enable"
         caps[deny] = {"kind": "svc", "which": deny, "prior": prior}
         dev.shell("svc", deny, "disable")
         return []
@@ -826,7 +858,8 @@ def _perm_granted(dev: Device, pkg: str, perm: str) -> bool | None:
     m = re.search(re.escape(perm) + r": granted=(true|false)", out)
     if m:
         return m.group(1) == "true"
-    return True if perm in out else None
+    # Requested but with no grant line: never granted, so restore must not grant it.
+    return False if perm in out else None
 
 
 def _appops_mode(dev: Device, pkg: str, op: str) -> str | None:
@@ -854,21 +887,29 @@ def cmd_profiles(dev, a) -> int:
     return 0
 
 
+def _as_rotated(cell: dict) -> tuple[int, int]:
+    """The cell's pixels as the app will see them: `size` is the unrotated panel."""
+    w, h = (int(x) for x in cell["size"].split("x"))
+    return (h, w) if cell.get("rotation") in (1, 3) else (w, h)
+
+
 def cmd_plan(dev, a) -> int:
     prof = load_profile(a.profile, a.matrix)
     print(
         f"profile: {a.matrix or a.profile or 'quick'} -- {len(prof['cells'])} cells "
         f"(nothing is applied by `plan`)"
     )
-    base_d = dev.wm_density()
+    # Only a cell with a size but no density depends on the device; plan the rest offline.
+    needs_dpi = any(c.get("size") and not c.get("density") for c in prof["cells"])
+    base_d = Device(a.serial).wm_density() if needs_dpi else 0
     for c in prof["cells"]:
         bits = []
         if c.get("size") and c.get("density"):
-            w, h = (int(x) for x in c["size"].split("x"))
+            w, h = _as_rotated(c)
             wd, hd = dp(w, c["density"]), dp(h, c["density"])
             bits.append(f"{c['size']}@{c['density']}dpi -> {wd}x{hd}dp [{size_class(wd)}]")
         elif c.get("size"):
-            w, h = (int(x) for x in c["size"].split("x"))
+            w, h = _as_rotated(c)
             bits.append(f"{c['size']}@{base_d}dpi -> {dp(w, base_d)}x{dp(h, base_d)}dp")
         elif c.get("density"):
             bits.append(f"density {c['density']}dpi")
@@ -976,7 +1017,7 @@ def _badging(aapt: str, apk: str) -> dict:
     feats = {}
     for m in re.finditer(r"uses-feature(-not-required)?:\s*name='([^']+)'", out):
         feats[m.group(2)] = m.group(1) is None
-    perms = {m.group(1) for m in re.finditer(r"uses-permission:\s*name='([^']+)'", out)}
+    perms = set(re.findall(r"uses-permission(?:-sdk-23)?:\s*name='([^']+)'", out))
     return {"features": feats, "permissions": perms}
 
 
@@ -1106,6 +1147,7 @@ def cmd_run(dev, a) -> int:
             # (am_anr), so clearing only `crash` leaves one real ANR to re-fire in
             # every later cell and fail the whole matrix off a single event.
             dev.shell("logcat", "-b", "crash", "-b", "events", "-c")
+            native_before = native_crashes(dev, pkg)
             skipped = apply_cell(dev, cell, state, pkg)
             # `wm size`/`wm density` return before the display reconfigures. Reading
             # straight afterwards can return the PREVIOUS cell's geometry, which
@@ -1171,6 +1213,7 @@ def cmd_run(dev, a) -> int:
                 foreground=foreground,
                 rotation_want=(int(want_rot) if want_rot is not None else None),
                 rotation_got=(verified["landscape"] if want_rot is not None else None),
+                native_before=native_before,
             )
             if not applied:
                 # Never let a cell that did not take effect be reported as a pass
@@ -1222,6 +1265,7 @@ def cmd_run(dev, a) -> int:
             restore_state(dev, state, verbose=False)
             state["capabilities"] = {}
     except KeyboardInterrupt:
+        interrupted["flag"] = True
         print("\ninterrupted -- restoring the device", file=sys.stderr)
     finally:
         notes = restore_state(dev, state, verbose=True)
@@ -1230,7 +1274,8 @@ def cmd_run(dev, a) -> int:
         if os.path.exists(sf):
             os.remove(sf)
 
-    report["verdict"] = "fail" if hard else "pass"
+    # Cells that never ran have not passed.
+    report["verdict"] = "fail" if hard else "incomplete" if interrupted["flag"] else "pass"
     rpath = os.path.join(out_dir, "report.json")
     with open(rpath, "w") as fh:
         json.dump(report, fh, indent=1)
@@ -1250,7 +1295,7 @@ def cmd_run(dev, a) -> int:
     )
     if a.json:
         print(json.dumps(report, indent=1))
-    return 1 if hard else 0
+    return 1 if hard else 130 if interrupted["flag"] else 0
 
 
 def cmd_restore(dev, a) -> int:
@@ -1346,6 +1391,8 @@ def self_test() -> int:
             w = int(c["size"].split("x")[0])
             classes.add(size_class(dp(w, c["density"])))
     check("thorough profile spans several size classes", len(classes) >= 3)
+    tablet = next(c for c in PROFILES["thorough"]["cells"] if c["id"] == "tablet-landscape")
+    check("the tablet-landscape cell really is landscape", _as_rotated(tablet) == (1920, 1200))
 
     # detector logic, with a fake device. Each buffer is addressed separately so a
     # test can put an ANR in `events` without it also appearing in `crash`.
@@ -1397,6 +1444,24 @@ def self_test() -> int:
 
     f = detect(
         FakeDev(dropbox="data_app_native_crash org.x ..."), "org.x", good_snap, "123", (1080, 2400)
+    )
+    old = FakeDev(dropbox="2026-08-01 10:00:00 data_app_native_crash (text)\nProcess: org.x\n")
+    check(
+        "a native crash from before the cell is not charged to it",
+        detect(
+            old,
+            "org.x",
+            good_snap,
+            "123",
+            (1080, 2400),
+            native_before=native_crashes(old, "org.x"),
+        )
+        == [],
+    )
+    check(
+        "a look-alike package's native crash is ignored",
+        native_crashes(FakeDev(dropbox="1 data_app_native_crash\nProcess: org.x.beta"), "org.x")
+        == set(),
     )
     check(
         "a native crash is caught from dropbox",
@@ -1535,6 +1600,31 @@ def self_test() -> int:
                 (1080, 2400),
             )
         ),
+    )
+
+    class PermDev:
+        def __init__(self, dump):
+            self.dump = dump
+
+        def shell(self, *a, **k):
+            return self.dump
+
+    cam = "android.permission.CAMERA"
+    check(
+        "a requested but never granted permission is not recorded as granted",
+        _perm_granted(PermDev(f"requested permissions:\n  {cam}\n"), "org.x", cam) is False,
+    )
+    check("an undeclared permission is unknown", _perm_granted(PermDev(""), "org.x", cam) is None)
+
+    class RadioDev(PermDev):
+        def setting(self, ns, key):
+            return self.dump
+
+    st_radio: dict = {}
+    apply_denial(RadioDev("0"), "wifi", st_radio, "org.x")
+    check(
+        "Wi-Fi that was already off is restored to off",
+        st_radio["capabilities"]["wifi"]["prior"] == "disable",
     )
 
     # restore must use the recorded string, never `default`
@@ -1728,8 +1818,7 @@ def main(argv=None) -> int:
         "restore": cmd_restore,
         "doctor": cmd_doctor,
     }
-    needs_device = a.cmd not in ("profiles",) or False
-    dev = Device(a.serial) if needs_device else None
+    dev = None if a.cmd in ("profiles", "plan") else Device(a.serial)
     try:
         return handlers[a.cmd](dev, a)
     except subprocess.TimeoutExpired:

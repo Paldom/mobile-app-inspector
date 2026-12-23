@@ -20,7 +20,7 @@ Phases, in order. Do not start a phase until the previous gate exits 0.
    GATE: preflight prints `RESULT: ok` and exits 0. If it reports no Play Store on the image or no Google
    account signed in, STOP and tell me — I sign in by hand, once. Never automate
    Google sign-in. If I gave you an APK instead, `playapp.py install-apk` it.
-   For a privacy-focused review, install WITHOUT -g so permission prompts are real.
+   For a privacy-focused review, add `--no-grant` so permission prompts are real.
    Then `playapp.py launch <pkg>`.
    GATE: launch exits 0 and reports the package in the foreground.
 
@@ -89,6 +89,7 @@ seconds, so a 25-step crawl is minutes, not seconds.
   `android-package-diagnostics apk <pkg> --pull`.
 - For market context, add `play-store-listing details <link>` (rating, installs,
   reviews) — it needs no device and can run before provisioning. For a network
-  picture, bracket phase 3 with `android-network-trace capture start/stop` and
+  picture, turn Wi-Fi off (`adb shell svc wifi disable`; current emulators keep it
+  out of the capture), bracket phase 3 with `android-network-trace capture start/stop` and
   report `hosts run.pcap --baseline idle.pcap`; remember it is device-wide and
   does not decrypt HTTPS on the stock Play image.

@@ -28,7 +28,7 @@ a destination.
 | Element | Limit | Notes |
 | --- | --- | --- |
 | `--kicker` | 1–3 words | "Step 2", "Result". Rendered uppercase. Optional. |
-| `--title` | 3–8 words | The action, in the user's words. Not "Tap the FAB". |
+| title (first argument of `mark`) | 3–8 words | The action, in the user's words. Not "Tap the FAB". |
 | `--body` | 8–20 words, one sentence | The *why*, not a restatement of the title. Omit it rather than pad it. |
 
 If the body needs two sentences, it is two beats. Cards wrap automatically and
@@ -49,17 +49,19 @@ this is the single most common defect and it is invisible until you look.
 
 ## Themes
 
-`start --theme coral|indigo|paper`.
+`start --theme glass|coral|indigo|paper`.
 
-- `coral` — dark panel, warm accent. Default; works over most light app UIs.
+- `glass` — translucent dark panel with a hairline border and no accent stripe.
+  Default; the app shows through.
+- `coral` — dark panel, warm accent. Works over most light app UIs.
 - `indigo` — dark panel, violet accent. Good for brand-neutral product clips.
 - `paper` — light panel, near-black text. Use over **dark** apps; a dark card on
   a dark app disappears.
 
-Panels are drawn at ~95% opacity so a little of the app shows through, which
-keeps the card feeling attached to the screen rather than pasted on. Contrast of
-title on panel is ≥ 4.5:1 in all three presets — if you hand-edit colours in
-`session.json`, keep it there.
+The solid panels are drawn at ~95% opacity, `glass` at ~72%, so the card feels
+attached to the screen rather than pasted on. Contrast of title on panel is ≥ 4.5:1
+in every preset, over a white screen too. The theme is a name in `session.json`;
+change it there and re-render to try another.
 
 ## Pacing
 

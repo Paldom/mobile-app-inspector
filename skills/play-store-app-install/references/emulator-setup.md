@@ -33,8 +33,8 @@ Easiest path is Android Studio (its setup wizard fetches platform-tools, the
 emulator, and an image). Command-line only:
 
 ```bash
-brew install --cask android-commandlinetools
-export ANDROID_HOME="$HOME/Library/Android/sdk"
+brew install --cask android-commandlinetools temurin   # sdkmanager needs Java
+export ANDROID_HOME="$(brew --prefix)/share/android-commandlinetools"   # this cask's SDK root
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 
 sdkmanager --list | grep google_apis_playstore     # see what is actually offered
@@ -44,6 +44,8 @@ sdkmanager "platform-tools" "emulator" \
 
 Add those two `export` lines to your shell profile — "adb not found" is the most
 common failure by far, and Android Studio does not put `adb` on `PATH` for you.
+With Android Studio the SDK root is `~/Library/Android/sdk` instead; the scripts
+look there on their own. API 37 phone images need 4 GB of RAM for the AVD.
 
 `aapt2` (used by `android-package-diagnostics apk --pull` to read a manifest)
 lives in `build-tools`, not `platform-tools`:

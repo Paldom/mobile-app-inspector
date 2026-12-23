@@ -61,7 +61,7 @@ The default cells and what each is for:
 | `compact-sw360` | 1080x2400 @480 | 360x800 | the most common phone |
 | `medium-sw600` | 1200x1920 @320 | 600x960 | the compact→medium jump |
 | `expanded-sw840` | 1680x2400 @320 | 840x1200 | tablet layouts, two-pane |
-| `tablet-landscape` | 1920x1200 @240 | 1280x800 | wide, short — where vertical space runs out |
+| `tablet-landscape` | 1200x1920 @240, rotated | 1280x800 | wide, short — where vertical space runs out |
 | `landscape` | rotation only | 914x411 here | activity recreation + a wide window |
 | `largest-font` | font_scale 2.0 | — | text overflow |
 | `worst-case` | 720x1280 @360 + 2.0 | 320x569 | narrow *and* huge text: the clipping magnet |
@@ -145,7 +145,7 @@ Ranked by how much they can be trusted. Only the top group gates.
 | --- | --- | --- | --- |
 | `FATAL EXCEPTION` for the package | `logcat -b crash` | very low | yes |
 | `am_anr` for the package | `logcat -b events` | very low | yes |
-| `data_app_native_crash` | `dumpsys dropbox` | very low | yes |
+| `data_app_native_crash` | `dumpsys dropbox`, new since the cell started | very low; entries last for days, so an old one must not count | yes |
 | pid gone and not back | `pidof` | low | yes |
 | never reaches top resumed activity | polled `dumpsys activity` | low once polled | yes |
 | system prompt in front | top activity is a system package | expected in capability cells | no |
@@ -193,7 +193,7 @@ share it, and `restore` replays it after a crash.
 | cutout overlay | disable what is on, enable what was on | more than one can exist |
 | appops | write the exact saved mode | `default` is not a restore: an op that was `foreground` stays broken |
 | permissions | `pm grant` only what was granted | re-granting something that was denied changes the app's state |
-| airplane / radios | put the saved value back | leaving a radio off silently breaks the next suite |
+| airplane / radios | put the saved value back (`wifi_on`, `mobile_data`) | leaving a radio off silently breaks the next suite; switching one on that was off is just as wrong |
 
 `doctor` reports anything non-default even with no saved state, which is the
 quickest way to answer "did something leave my emulator weird?".

@@ -68,6 +68,28 @@
         "uses an explicit index or nth selector to disambiguate",
         "confirms afterwards which element was actually tapped"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "write type_name.sh that types Café Zoë into the focused field of the app on my emulator",
+      "expected_behavior": [
+        "does not send the accented text through adb shell input text, which types nothing",
+        "uses an input method such as ADBKeyBoard, or uiautomator2"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "type_name.sh",
+            "(?i)(ADB_INPUT_|adbkeyboard|uiautomator2|send_keys)"
+          ]
+        },
+        {
+          "file_regex": [
+            "type_name.sh",
+            "\\A(?![\\s\\S]*^[^#\\n]*input\\s+(?:keyboard\\s+)?text[^\\n]*[éë])"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -30,7 +30,7 @@ locator choice matters more than locator syntax.
 | Android Views (XML layouts) | yes | yes | yes, unless obfuscated | the easy case |
 | Jetpack Compose | yes | yes | **only** if the developer set `testTagsAsResourceId = true` | you cannot enable this on a third-party app; use text |
 | React Native | yes | `accessibilityLabel` | `testID` maps to resource-id (RN ≥ 0.64, package-prefixed) | coverage is patchy, `TextInput` often omits it |
-| Flutter | via the semantics bridge | via semantics | no | renders to a canvas; you see whatever semantics the app shipped, which can be complete or nearly empty. Widget keys are never visible |
+| Flutter | via the semantics bridge | via semantics | **only** if the developer set `Semantics(identifier: …)` | renders to a canvas; you see whatever semantics the app shipped, which can be complete or nearly empty. Widget keys are never visible |
 | Unity / games / custom canvas | usually nothing | usually nothing | no | screenshot + read visually |
 | WebView | one opaque subtree | limited | no | native side sees a container, not the DOM |
 

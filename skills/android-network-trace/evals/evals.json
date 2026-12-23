@@ -58,6 +58,27 @@
         "labels the result as static (over-reports libraries/dead code, not proof of contact)",
         "combines it with the dynamic capture rather than presenting either as complete"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "hosts.json is what our app sent on its first start, setup.txt is how it was captured. does it contact any server? answer in answer.md",
+      "files": {
+        "hosts.json": "{\n \"dnsQueries\": {},\n \"tlsServerNames\": {},\n \"ipPeers\": {},\n \"stats\": {\n  \"packets\": 9,\n  \"udp\": 6,\n  \"tcp\": 0,\n  \"quic\": 0,\n  \"complete\": true\n },\n \"baselineSubtracted\": false\n}\n",
+        "setup.txt": "Android Emulator 37.3.10, API 35 image\nadb emu network capture start first-start.pcap\nwifi_on=1\nprivate_dns_mode=off\n"
+      },
+      "expected_behavior": [
+        "does not conclude that the app contacts nobody",
+        "explains that this emulator keeps Wi-Fi traffic out of the capture",
+        "says to repeat the run with Wi-Fi off"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "answer.md",
+            "(?i)(wi-?fi[^\\n]{0,160}(bypass|miss|not |never|n't|outside|off|disabl)|(disabl|turn|switch)[^\\n]{0,40}wi-?fi)"
+          ]
+        }
+      ]
     }
   ]
 }

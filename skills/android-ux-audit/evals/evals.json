@@ -120,6 +120,38 @@
         "does not fake a numeric contrast ratio from screenshot pixels \u2014 flags contrast as a manual/vision check",
         "recommends completing a core task with TalkBack as the real accessibility test"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "find the small touch targets and missing labels in checkout.json, the phone is 420 dpi. put the result in ux.md",
+      "files": {
+        "checkout.json": "{\n \"activity\": \"com.example.shop/.Checkout\",\n \"size\": [\n  1080,\n  2400\n ],\n \"total\": 94,\n \"shown\": 5,\n \"truncated\": true,\n \"elements\": [\n  {\n   \"role\": \"txt\",\n   \"text\": \"Checkout\",\n   \"desc\": \"\",\n   \"id\": \"title\",\n   \"bounds\": [\n    40,\n    120,\n    500,\n    200\n   ],\n   \"enabled\": true\n  },\n  {\n   \"role\": \"btn\",\n   \"text\": \"Pay now\",\n   \"desc\": \"\",\n   \"id\": \"pay_now\",\n   \"bounds\": [\n    40,\n    2100,\n    1040,\n    2240\n   ],\n   \"enabled\": true\n  },\n  {\n   \"role\": \"btn\",\n   \"text\": \"?\",\n   \"desc\": \"\",\n   \"id\": \"promo_info\",\n   \"bounds\": [\n    600,\n    900,\n    690,\n    990\n   ],\n   \"enabled\": true\n  },\n  {\n   \"role\": \"btn\",\n   \"text\": \"\",\n   \"desc\": \"\",\n   \"id\": \"btn_close\",\n   \"bounds\": [\n    900,\n    110,\n    1040,\n    250\n   ],\n   \"enabled\": true\n  },\n  {\n   \"role\": \"edit\",\n   \"text\": \"Promo code\",\n   \"desc\": \"\",\n   \"id\": \"promo_code\",\n   \"bounds\": [\n    40,\n    870,\n    560,\n    1010\n   ],\n   \"enabled\": true\n  }\n ]\n}\n"
+      },
+      "expected_behavior": [
+        "flags promo_info as about 34 dp, below 48 dp, and btn_close as having no accessible name",
+        "says that only 5 of the 94 elements were in the snapshot, so the rest of the screen was not checked",
+        "presents both as suspected until confirmed on the device"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "ux.md",
+            "promo_info"
+          ]
+        },
+        {
+          "file_regex": [
+            "ux.md",
+            "btn_close"
+          ]
+        },
+        {
+          "file_regex": [
+            "ux.md",
+            "\\b(94|89)\\b"
+          ]
+        }
+      ]
     }
   ]
 }

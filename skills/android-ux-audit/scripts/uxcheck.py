@@ -24,12 +24,15 @@ Exit codes: 0 clean | 1 findings present | 2 usage / bad input.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # Platform target-size guidance, resolved to px at the given density.
@@ -187,6 +190,13 @@ def cmd_audit(a) -> int:
     if not density:
         die("device density unknown — pass --density N (from `adb shell wm density`)")
     findings = audit(snap, density)
+    if snap.get("truncated"):
+        print(
+            f"warning: INCOMPLETE, the snapshot holds {len(snap['elements'])} of "
+            f"{snap.get('total', '?')} elements. Take it again with `uia.py snap --json --all`; "
+            f"controls that are not in it were not checked.",
+            file=sys.stderr,
+        )
     if a.json:
         print(
             json.dumps(
@@ -194,6 +204,7 @@ def cmd_audit(a) -> int:
                     "screen": snap.get("activity"),
                     "density": density,
                     "elements": len(snap.get("elements", [])),
+                    "truncated": bool(snap.get("truncated")),
                     "findings": findings,
                 },
                 indent=1,
@@ -346,6 +357,17 @@ def self_test() -> int:
     )
     check("clean screen yields no findings", clean == [])
 
+    with tempfile.TemporaryDirectory() as td:
+        half = Path(td, "half.json")
+        half.write_text('{"activity": "s", "total": 90, "truncated": true, "elements": []}')
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cmd_audit(argparse.Namespace(snapshot=str(half), density=420, serial=None, json=True))
+        check(
+            "a truncated snapshot never reads as a full audit",
+            "INCOMPLETE" in err.getvalue() and json.loads(out.getvalue())["truncated"] is True,
+        )
+
     check(
         "density regex prefers override",
         re.search(
@@ -366,7 +388,7 @@ def main(argv=None) -> int:
     )
     p.add_argument("--serial")
     sub = p.add_subparsers(dest="cmd", required=True)
-    au = sub.add_parser("audit", help="target-size, label and spacing findings for one screen")
+    au = sub.add_parser("audit", help="target-size and label findings for one screen")
     au.add_argument("snapshot", help="`uia.py snap --json` output file, or - for stdin")
     au.add_argument("--density", type=int, help="dpi (default: read from the device)")
     au.add_argument("--json", action="store_true")

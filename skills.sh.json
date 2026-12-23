@@ -11,7 +11,7 @@
     },
     {
       "title": "Drive it and take it apart",
-      "description": "The agent-shaped loop: a screen becomes a dozen numbered rows instead of 24KB of XML, taps target text rather than pixels, and assertions fail loudly with what was really on screen.",
+      "description": "An agent that can use the app: a screen becomes a dozen numbered rows instead of 24 KB of XML, and taps target text instead of pixels. Then look inside: permissions and crashes, the APK and its Google Play release gates, start-up time and jank, and which exported entry points really open.",
       "skills": [
         "android-ui-driver",
         "android-package-diagnostics",
@@ -44,7 +44,7 @@
     },
     {
       "title": "Is the UI any good",
-      "description": "A UX/UI heuristic audit: it measures touch targets and screen-reader-invisible controls from the accessibility tree, judges the twelve usability categories against fixed thresholds, and scores findings by severity \u2014 no laundered overall grade. Then it runs the same app at 320dp, on a tablet, in landscape and at 200% text, and takes the camera, network and permissions away to see what it does without them.",
+      "description": "Measures small touch targets and controls a screen reader cannot name, judges twelve usability areas and ranks what it finds by severity. Then it runs the same app at 320dp, on a tablet, in landscape and at 200% text, and takes away network, location and permissions to see what still works.",
       "skills": [
         "android-ux-audit",
         "android-device-matrix"

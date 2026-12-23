@@ -28,13 +28,14 @@ Screens audited (screenshot → screen); and explicitly **not** audited (why):
 
 ## Findings
 
-One row per finding, most severe first. `evidenceType`: measured (uxcheck) /
-observed (screenshot) / suspected (needs human check — cannot fail a gate).
+One row per finding, most severe first. `evidenceType`: measured (confirmed on the
+device) / observed (screenshot) / suspected (everything `uxcheck` reports, until
+someone confirms it — cannot fail a gate).
 
 | ID | Screen | Category / heuristic | Sev | Evidence type | Evidence | Recommendation | Effort |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| F-AX-01 | Categories | accessibility / H2 screen-reader | 3 | measured | `uxcheck`: btn #card @[…], no label | Add content-description | S |
-| F-INT-02 | Checkout | interaction / H4 target-size | 3 | measured | 20px control below 24px floor | Hit region ≥48dp | S |
+| F-AX-01 | Categories | accessibility / H2 screen-reader | 3 | measured | `uxcheck`: btn #card @[…], no label; TalkBack says "unlabelled button" | Add content-description | S |
+| F-INT-02 | Checkout | interaction / H4 target-size | 2 | suspected | `uxcheck`: 30x30dp, below the 48dp target; hit area not confirmed | Hit region ≥48dp | S |
 | F-FRM-03 | Sign-up | forms / H5,H9 | 4 | observed | 01-signup.png: server error clears the form | Preserve input; specific recoverable error; idempotent retry | M |
 
 Detail any finding that needs it with the full record: user goal, reproduction,

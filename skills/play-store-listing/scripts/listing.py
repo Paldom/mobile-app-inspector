@@ -12,7 +12,7 @@ endpoints, which change without notice. A hand-rolled stdlib scraper would break
 faster than the library the community keeps patched. So the ONE dependency here
 is deliberate; everything else is standard library.
 
-    pip install google-play-scraper      # in a venv — see the skill body
+    pip install "google-play-scraper==1.4.0"      # in a venv — see the skill body
 
 Exit codes: 0 ok | 1 not found / rate-limited / dependency missing | 2 usage.
 """
@@ -25,8 +25,11 @@ import datetime
 import io
 import json
 import re
+import ssl
 import sys
 import time
+import types
+from typing import ClassVar
 from urllib.parse import parse_qs, urlparse
 
 PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
@@ -62,12 +65,15 @@ def load_lib():
     try:
         import google_play_scraper
 
+        # Releases before 1.3.0 switch off TLS certificate checks for the whole process when
+        # imported. Put the default back, so an older install cannot read a forged listing.
+        ssl._create_default_https_context = ssl.create_default_context
         return google_play_scraper
     except ImportError:
         die(
             "the google-play-scraper library is required for live fetches:\n"
             "    python3 -m venv .venv && . .venv/bin/activate\n"
-            "    pip install google-play-scraper\n"
+            '    pip install "google-play-scraper==1.4.0"\n'
             "(a global `pip install` is blocked by PEP 668 on Homebrew Python — "
             "use a venv or pipx.)",
             1,
@@ -83,7 +89,7 @@ def guard_not_found(exc, pkg):
             f"F-Droid-only apps).",
             1,
         )
-    if "TooManyRequests" in name or "429" in str(exc) or "503" in str(exc):
+    if "TooManyRequests" in name or any(s in str(exc) for s in ("429", "503", "PlayGatewayError")):
         die(
             "Google rate-limited this IP (503/CAPTCHA). Wait ~an hour, lower the "
             "page count, or use a paid provider (SerpApi) for volume.",
@@ -165,7 +171,8 @@ def check_shape(s: dict) -> None:
         die(
             "the listing came back without title/url/installs — google-play-scraper "
             "is very likely broken by a Play layout change. Update it "
-            "(pip install -U google-play-scraper) or use a paid provider.",
+            "(check https://pypi.org/project/google-play-scraper for a newer release than the "
+            "pinned one) or use a paid provider.",
             1,
         )
     if s.get("score") is not None and s.get("ratings") and not s.get("histogram"):
@@ -237,7 +244,7 @@ def cmd_reviews(a) -> int:
 
     pkg = resolve_package(a.ref)
     order = {"newest": Sort.NEWEST, "relevant": Sort.MOST_RELEVANT}[a.sort]
-    collected, token, prev_token = [], None, object()
+    collected, token = [], None
     pages = max(1, -(-a.count // 100))  # ceil to 100-per-page
     try:
         for _ in range(pages):
@@ -251,19 +258,20 @@ def cmd_reviews(a) -> int:
                 filter_score_with=a.star,
             )
             collected.extend(batch)
-            if token == prev_token:
-                print(
-                    "note: Play returned a repeating page token (often a soft "
-                    "rate-limit); stopping.",
-                    file=sys.stderr,
-                )
-                break
-            prev_token = token
-            if not token or len(collected) >= a.count:  # None token = real end of data
+            # The library always returns a token OBJECT; the end of the feed is its empty
+            # `.token`, so testing the object itself never stops.
+            if getattr(token, "token", None) is None or len(collected) >= a.count:
                 break
             time.sleep(THROTTLE)  # do not hammer — a hot IP gets a ~1hr ban
     except Exception as e:
-        guard_not_found(e, pkg)
+        collected.extend(getattr(e, "reviews", None) or [])  # ReviewPageError, since 1.3.0
+        if not collected:
+            guard_not_found(e, pkg)
+        print(
+            f"warning: INCOMPLETE, stopped after {len(collected)} of {a.count} reviews "
+            f"({type(e).__name__}: {e}). Usually a rate limit; wait about an hour.",
+            file=sys.stderr,
+        )
     shaped = [shape_review(r) for r in collected[: a.count]]
     if a.json:
         print(json.dumps(shaped, indent=1, ensure_ascii=False))
@@ -371,6 +379,48 @@ def self_test() -> int:
         == {"1": 5, "2": 6, "3": 7, "4": 8, "5": 9},
     )
     check("bad histogram -> None", normalize_histogram([1, 2, 3]) is None)
+
+    # paging, against a stand-in for the library
+    class Token:
+        def __init__(self, token):
+            self.token = token
+
+    class PageError(Exception):
+        reviews: ClassVar = [{"score": 1}] * 10
+
+    def fetch(pages):
+        def reviews(pkg, **kw):
+            page = pages.pop(0)
+            if isinstance(page, Exception):
+                raise page
+            return page
+
+        fake = types.ModuleType("google_play_scraper")
+        fake.reviews, fake.Sort = reviews, types.SimpleNamespace(NEWEST=1, MOST_RELEVANT=2)
+        saved = sys.modules.get("google_play_scraper"), THROTTLE, ssl._create_default_https_context
+        sys.modules["google_play_scraper"] = fake
+        globals()["THROTTLE"] = 0
+        out, err = io.StringIO(), io.StringIO()
+        ns = argparse.Namespace(
+            ref="com.x.y", lang="en", country="us", sort="newest", star=None, count=300, json=True
+        )
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                cmd_reviews(ns)
+        finally:
+            sys.modules.pop("google_play_scraper")
+            if saved[0]:
+                sys.modules["google_play_scraper"] = saved[0]
+            globals()["THROTTLE"], ssl._create_default_https_context = saved[1:]
+        return len(json.loads(out.getvalue())), err.getvalue()
+
+    check(
+        "a feed that simply ends is not called a rate limit",
+        fetch([([{"score": 5}] * 40, Token(None))]) == (40, ""),
+    )
+    n, err = fetch([([{"score": 5}] * 100, Token("p2")), PageError("interrupted")])
+    check("reviews fetched before a failure are kept", n == 110)
+    check("...and the result is marked incomplete", "INCOMPLETE" in err)
 
     import contextlib as _c
     import io as _io

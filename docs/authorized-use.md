@@ -50,8 +50,8 @@ privacy and permission audits, and authorized security research.
   and omits bodies by default; keep captures short-retention and never
   redistribute them. Play reviews are user-generated content with author
   identities: report review text for the task, do not archive or redistribute
-  reviewer names or photos. Scraping public listing data is generally lawful but
-  violates Play's ToS — treat it as best-effort, unofficial, not for bulk
+  reviewer names or photos. Scraping listing data breaches Play's ToS even though
+  the pages are public — treat it as best-effort, unofficial, not for bulk
   commercial redistribution.
 - **Decrypting an app's traffic is for apps you own or are authorized to test.**
   Do not defeat certificate pinning, Play Integrity, or licensing on software you

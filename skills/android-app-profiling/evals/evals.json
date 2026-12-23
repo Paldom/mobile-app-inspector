@@ -57,6 +57,37 @@
         "explains that speed-profile means a baseline profile is applied, and that verify right after install can be normal (cloud-profile dexopt queued)",
         "does not conclude 'no profile' solely from a verify status"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "which of these starts does google count as slow? startup.csv has our medians, write state,slow with yes or no to verdict.csv",
+      "files": {
+        "startup.csv": "state,median_ms\ncold,4100\nwarm,1700\nhot,1200\n"
+      },
+      "expected_behavior": [
+        "applies Play Console's slow-start limits: cold 5 s, warm 2 s, hot 1 s",
+        "marks only the hot start as slow"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "verdict.csv",
+            "^hot,\\s*yes"
+          ]
+        },
+        {
+          "file_regex": [
+            "verdict.csv",
+            "^warm,\\s*no"
+          ]
+        },
+        {
+          "file_regex": [
+            "verdict.csv",
+            "^cold,\\s*no"
+          ]
+        }
+      ]
     }
   ]
 }

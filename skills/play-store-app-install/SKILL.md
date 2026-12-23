@@ -100,7 +100,7 @@ Run everything as `python3 "${CLAUDE_SKILL_DIR}/scripts/playapp.py" <cmd>`.
    playapp.py install-apk ./base.apk ./split_config.arm64_v8a.apk ./split_config.en.apk
    ```
    One file uses `adb install`, several use `install-multiple`. Both pass `-r`
-   (replace) and `-g` (grant runtime permissions).
+   (replace) and `-g` (grant runtime permissions); `--no-grant` leaves out `-g`.
 
 5. **Launch and confirm it survived launch:**
 
@@ -110,7 +110,8 @@ Run everything as `python3 "${CLAUDE_SKILL_DIR}/scripts/playapp.py" <cmd>`.
 
    Resolves the real launcher activity, starts it, then checks the package is
    actually in the foreground. If it is not, the app crashed or bounced — exit 1,
-   and `android-package-diagnostics crashes` will say why.
+   and `android-package-diagnostics crashes` will say why. A permission prompt in
+   front of the app counts as launched, and is reported as such.
 
 ## Output spec
 
@@ -128,8 +129,13 @@ Run everything as `python3 "${CLAUDE_SKILL_DIR}/scripts/playapp.py" <cmd>`.
   `open-listing` both detect and report this state.
 - **`-g` skews a privacy review.** `install-apk` pre-grants runtime permissions so
   the app runs without prompts. If the point is auditing what the app *asks* for,
-  install without `-g` and let the prompts happen — otherwise
+  use `install-apk --no-grant` and let the prompts happen — otherwise
   `android-package-diagnostics` will show everything already granted.
+- **Developer verification does not block `install-apk`.** Google's checks on
+  unverified developers started on 30 September 2026 for participating stores in
+  Brazil, Indonesia, Singapore and Thailand, and widen to all apps on certified
+  devices in 2027. Installs over adb are exempt, so an APK that is refused when
+  tapped on the phone can still install here. That does not make the APK safe.
 - **Google Play images are release-signed**, so `adb root` fails
   ("adbd cannot run as root in production builds") and app-private storage stays
   unreadable. That is the price of having the Play Store; an AOSP image is
@@ -150,4 +156,5 @@ Run everything as `python3 "${CLAUDE_SKILL_DIR}/scripts/playapp.py" <cmd>`.
   wait-installed, launch, uninstall. `--help` per subcommand.
 - `references/emulator-setup.md` — creating and booting a Play-enabled AVD from
   scratch, image choice, and the one-time Play sign-in.
-- `../../docs/authorized-use.md` — what these skills may and may not be used for.
+- [Authorized use](https://github.com/Paldom/mobile-app-inspector/blob/main/docs/authorized-use.md)
+  — what these skills may and may not be used for.

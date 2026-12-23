@@ -5,11 +5,12 @@ change — the 80% answer on a non-rootable Play image. This page is the honest 
 of what it takes to get more (request/response bodies, per-app attribution), why
 each step costs what it does, and where it simply stops. These paths are
 **documented, not scripted**: they need extra tools and heavy per-app tuning, and
-several are ToS-sensitive — run them only under `../../docs/authorized-use.md`.
+several are ToS-sensitive — run them only under the
+[authorized-use rules](https://github.com/Paldom/mobile-app-inspector/blob/main/docs/authorized-use.md).
 
 **Contents:** [The wall](#the-wall) · [Per-app attribution](#per-app-attribution) ·
 [Bodies without root](#bodies-without-root-apk-repackage) ·
-[The -http-proxy flag](#the-http-proxy-launch-flag) ·
+[The -http-proxy flag](#the--http-proxy-launch-flag) · [Wi-Fi capture](#capturing-wi-fi-traffic) ·
 [Rooted research image](#rooted-research-image) · [What always stops you](#what-always-stops-you)
 
 ## The wall
@@ -76,6 +77,20 @@ setting, and even undecryptable flows leave CONNECT lines (host + port). It is
 this repo's running-emulator model, so it's an alternative, not the default.
 HTTPS bodies still need CA trust; this only improves *which* connections you see.
 
+## Capturing Wi-Fi traffic
+
+When the app behaves differently on mobile data and the run has to stay on Wi-Fi,
+relaunch the emulator with its network simulator recording:
+
+```bash
+export ANDROID_TMP=/path/to/a/folder
+emulator -avd <name> -netsim-args="--pcap"
+```
+
+It writes one file per radio to `$ANDROID_TMP/android-$USER/netsimd/pcap/`. The
+Wi-Fi file holds 802.11 frames (link type 127), which `nettrace.py hosts` does not
+read; open it in Wireshark. Like `-http-proxy` this is launch-only.
+
 ## Rooted research image
 
 When the app pins or ignores user CAs and you're authorized to go deeper, use a
@@ -102,7 +117,8 @@ document that, not burn hours:
   spoofing unreliable. These apps often refuse to run at all.
 - **FLAG_SECURE + pinning + native TLS** stacked together.
 - **QUIC/HTTP3-only** endpoints when you can't force TCP fallback.
-- **ECH**, which hides even the SNI.
+- **ECH**, which hides even the SNI. Android 17 uses it for apps that target API 37,
+  when the app's HTTP library and the server both support it.
 
 Report the limitation as a finding. "This app pins and enforces Play Integrity, so
 its traffic can't be decrypted on an emulator" is a legitimate, useful result.

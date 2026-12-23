@@ -58,6 +58,32 @@
         "explains that packing/obfuscation and native .so code limit what Java decompilation can see",
         "does not present decompiler output as complete when the app is obfuscated"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "badging.txt is the aapt2 output of our phone app's next update. can we upload it to google play today? answer in verdict.md",
+      "files": {
+        "badging.txt": "package: name='com.example.notes' versionCode='412' versionName='4.12' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'\nminSdkVersion:'26'\ntargetSdkVersion:'35'\nuses-permission: name='android.permission.INTERNET'\napplication: label='Notes' icon='res/icon.png'\nlaunchable-activity: name='com.example.notes.MainActivity'  label='Notes' icon=''\n"
+      },
+      "expected_behavior": [
+        "says the update is refused because it targets API 35 and Play has required 36 since 2026-08-31",
+        "names the date or the source of the requirement",
+        "says what the badging output cannot show, such as page alignment and signing"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "verdict.md",
+            "\\b36\\b"
+          ]
+        },
+        {
+          "file_regex": [
+            "verdict.md",
+            "(?i)\\b(no|not|can't|cannot|refused?|rejected?|blocked)\\b"
+          ]
+        }
+      ]
     }
   ]
 }

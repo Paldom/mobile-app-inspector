@@ -38,6 +38,8 @@ ADB_TIMEOUT = 60
 SETTLE = 1.2
 PROBE_EXTRA = "mai_probe"  # inert marker, so a log line is traceable to us
 PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+# adb's own transport errors, as opposed to a device command that exited non-zero.
+ADB_DOWN = re.compile(r"^(?:adb: |error: )(?:no devices?\b|device\b|more than one\b|closed)", re.M)
 
 # Names that suggest firing the component would destroy data, spend money, or end a
 # session. A probe is not worth any of those, so these are skipped unless a human
@@ -109,6 +111,13 @@ class Device:
             die("no device attached.", 2)
         if len(devs) > 1:
             die(f"{len(devs)} devices attached: {', '.join(devs)}. Pass --serial.")
+        if not devs[0].startswith("emulator-"):
+            self.serial = devs[0]
+            if "emulator" not in self.shell("getprop", "ro.build.characteristics"):
+                die(
+                    f"{devs[0]} looks like a physical device. Probing runs real code in a "
+                    f"real app, so a phone has to be named: --serial {devs[0]}"
+                )
         return devs[0]
 
     def shell(self, *args, timeout=ADB_TIMEOUT) -> str:
@@ -121,6 +130,8 @@ class Device:
             text=True,
             timeout=timeout,
         )
+        if r.returncode and ADB_DOWN.search(r.stderr or ""):
+            die(f"adb cannot reach {self.serial}: {r.stderr.strip().splitlines()[0]}")
         return ((r.stdout or "") + (r.stderr or "")).replace("\r\n", "\n")
 
     def foreground(self) -> str:
@@ -210,13 +221,18 @@ def plan_probes(components: list, pkg: str, allow: set) -> list:
             paths = [x for x in (c.get("paths") or []) if x and not any(ch in x for ch in ".*")]
             path = paths[0].lstrip("/") + "/" + PROBE_EXTRA if paths else PROBE_EXTRA
             uri = f"{scheme}://{host}/{path}"
+            # The link names the action, not the component: `myapp://logout` is usually
+            # handled by an innocent MainActivity.
+            skip_link = skip or (is_destructive(f"{host}/{path}") and uri not in allow)
             out.append(
                 {
                     "component": comp,
                     "type": "deeplink",
                     "name": uri,
                     "permission": None,
-                    "skipped": "name suggests a destructive or financial action" if skip else None,
+                    "skipped": "name suggests a destructive or financial action"
+                    if skip_link
+                    else None,
                     "cmd": [
                         "am",
                         "start",
@@ -239,7 +255,10 @@ def classify(output: str) -> str:
     o = output.lower()
     if "securityexception" in o or "permission denial" in o or "requires" in o:
         return "denied"
-    if "does not exist" in o or "unable to resolve" in o or "no activities found" in o:
+    if any(
+        s in o
+        for s in ("does not exist", "unable to resolve", "no activities found", "error: not found")
+    ):
         return "not-found"
     if "error:" in o or "exception" in o:
         return "error"
@@ -455,6 +474,13 @@ def self_test() -> int:
         "a wildcard manifest host becomes a resolvable one",
         any("www.example.com" in p["name"] for p in wild if p["type"] == "deeplink"),
     )
+    logout = {**comps[2], "name": "com.x.MainActivity", "hosts": ["logout"]}
+    links = [p for p in plan_probes([logout], "com.x", set()) if p["type"] == "deeplink"]
+    check("a destructive deep link is skipped too", all(p["skipped"] for p in links))
+    check(
+        "--allow takes the deep link's URI",
+        plan_probes([logout], "com.x", {links[0]["name"]})[1]["skipped"] is None,
+    )
     check(
         "a provider with no authority is skipped, not silently dropped",
         by["com.x.NoAuth"]["skipped"] and by["com.x.NoAuth"]["cmd"] is None,
@@ -493,6 +519,14 @@ def self_test() -> int:
     check(
         "missing component reads as not-found",
         classify("Error: Activity class does not exist") == "not-found",
+    )
+    check(
+        "a missing service reads as not-found",
+        classify("Error: Not found; no service started.") == "not-found",
+    )
+    check(
+        "the background limit is an error, not a permission denial",
+        classify("Error: app is in background uid UidRecord{1}") == "error",
     )
     check("a clean start reads as ok", classify("Starting: Intent { }\nStatus: ok") == "ok")
 
@@ -564,7 +598,7 @@ def main(argv=None) -> int:
         s.add_argument(
             "--allow",
             action="append",
-            help="probe this component even though its name looks destructive",
+            help="probe this component or deep-link URI even though it looks destructive",
         )
         s.add_argument("--json", action="store_true")
         if name == "run":

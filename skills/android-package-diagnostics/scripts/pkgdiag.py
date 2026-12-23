@@ -28,6 +28,8 @@ ADB_TIMEOUT = 120
 # Dot-separated Java identifiers. Also the injection guard for anything that
 # reaches `adb shell`, alongside shlex quoting.
 PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+# adb's own transport errors, as opposed to a device command that exited non-zero.
+ADB_DOWN = re.compile(r"^(?:adb: |error: )(?:no devices?\b|device\b|more than one\b|closed)", re.M)
 
 
 def die(msg: str, code: int = 2):
@@ -106,7 +108,11 @@ class Device:
         # `adb shell` joins its arguments and runs them through the DEVICE's sh,
         # so an unquoted `;` in any value executes on the device. Quote each one.
         quoted = [shlex.quote(str(a)) for a in args]
-        return (self.run("shell", *quoted, timeout=timeout).stdout or "").replace("\r\n", "\n")
+        r = self.run("shell", *quoted, timeout=timeout)
+        if r.returncode and ADB_DOWN.search(r.stderr or ""):
+            # Without this an offline device reads as "not installed" or "no crashes".
+            die(f"adb cannot reach {self.serial}: {r.stderr.strip().splitlines()[0]}")
+        return (r.stdout or "").replace("\r\n", "\n")
 
 
 # ---------------------------------------------------------------- parsing
@@ -153,11 +159,11 @@ def identity(dump: str) -> dict:
         return m.group(1) if m else default
 
     return {
-        "versionName": grab(r"versionName=(\S+)"),
+        "versionName": grab(r"versionName=(.+)").strip(),
         "versionCode": grab(r"versionCode=(\d+)"),
         "minSdk": grab(r"minSdk=(\d+)"),
         "targetSdk": grab(r"targetSdk=(\d+)"),
-        "primaryCpuAbi": grab(r"primaryCpuAbi=(\S+)", "(none — no native code)"),
+        "primaryCpuAbi": grab(r"primaryCpuAbi=(?!null)(\S+)", "(none — no native code)"),
         "firstInstallTime": grab(r"firstInstallTime=(.+)").strip(),
         "lastUpdateTime": grab(r"lastUpdateTime=(.+)").strip(),
         "installer": (lambda w: "(none — sideloaded or preinstalled)" if w in ("null", "") else w)(
@@ -196,6 +202,12 @@ def dangerous_set(dev: Device) -> set[str]:
     }
 
 
+def requested_permissions(secs: dict[str, list[str]]) -> list[str]:
+    # Android 10 and 11 append ": restricted=true" to SMS, call-log and background-location
+    # entries; left on, those never match the dangerous list or a grant.
+    return sorted({parse_perm_line(ln)[0] for ln in secs.get("requested permissions", [])})
+
+
 def cmd_report(dev: Device, a) -> int:
     pkg = a.package
     dump = _dump_or_die(dev, pkg)
@@ -203,7 +215,7 @@ def cmd_report(dev: Device, a) -> int:
     secs = parse_sections(dump)
     dangerous = dangerous_set(dev)
 
-    requested = sorted(set(secs.get("requested permissions", [])))
+    requested = requested_permissions(secs)
     runtime = [parse_perm_line(ln) for ln in secs.get("runtime permissions", [])]
     granted = sorted(n for n, g in runtime if g)
     denied = sorted(n for n, g in runtime if g is False)
@@ -275,7 +287,7 @@ def cmd_permissions(dev: Device, a) -> int:
     dump = _dump_or_die(dev, pkg)
     secs = parse_sections(dump)
     dangerous = dangerous_set(dev)
-    requested = sorted(set(secs.get("requested permissions", [])))
+    requested = requested_permissions(secs)
     runtime = dict(parse_perm_line(ln) for ln in secs.get("runtime permissions", []))
     install = dict(parse_perm_line(ln) for ln in secs.get("install permissions", []))
 
@@ -308,25 +320,46 @@ def cmd_permissions(dev: Device, a) -> int:
     return 0
 
 
+def crash_reports(log: str, pkg: str) -> list[list[str]]:
+    """Whole crash reports owned by `pkg`, from `logcat -b crash -v threadtime`.
+
+    The buffer is shared by every app. One report is the lines of one pid, and only its
+    "Process:" (Java) or ">>> name <<<" (native) line says whose it is, so matching line
+    by line blames this app for others' crashes and drops the exception itself.
+    """
+    by_pid: dict[str, list[str]] = {}
+    for ln in log.splitlines():
+        cols = ln.split(None, 3)
+        if len(cols) == 4 and cols[2].isdigit():
+            by_pid.setdefault(cols[2], []).append(ln)
+    owner = re.compile(rf"(?:Process: |Cmdline: |>>> ){re.escape(pkg)}(?![\w.])")
+    return [lines for lines in by_pid.values() if any(owner.search(ln) for ln in lines)]
+
+
 def cmd_crashes(dev: Device, a) -> int:
     pkg = a.package
-    crash = dev.shell("logcat", "-b", "crash", "-d", "-v", "threadtime")
-    lines = [ln for ln in crash.splitlines() if pkg in ln or "FATAL EXCEPTION" in ln]
+    reports = crash_reports(dev.shell("logcat", "-b", "crash", "-d", "-v", "threadtime"), pkg)
+    # ActivityManager logs "ANR in <process>" to the SYSTEM buffer; `main` never has it.
+    anr_line = re.compile(rf"ANR in {re.escape(pkg)}(?![\w.])")
     anr = [
         ln
-        for ln in dev.shell("logcat", "-b", "main", "-d", "-v", "brief").splitlines()
-        if "ANR in" in ln and pkg in ln
+        for ln in dev.shell(
+            "logcat", "-b", "main", "-b", "system", "-d", "-v", "brief"
+        ).splitlines()
+        if anr_line.search(ln)
     ]
-    if not lines and not anr:
+    if not reports and not anr:
         print(
             f"no crashes or ANRs for {pkg} in the current log buffers "
             f"(buffers are ring buffers — clear with `adb logcat -c` before a run "
             f"so you know what is fresh)"
         )
         return 1
-    if lines:
-        print(f"--- crash buffer ({len(lines)} lines) ---")
-        print("\n".join(lines[-a.lines :]))
+    for n, lines in enumerate(reports, 1):
+        print(f"--- crash {n} of {len(reports)} ({len(lines)} lines) ---")
+        print("\n".join(lines[: a.lines]))  # the exception is at the top of a report
+        if len(lines) > a.lines:
+            print(f"... {len(lines) - a.lines} more lines (--lines N)")
     if anr:
         print(f"--- ANRs ({len(anr)}) ---")
         print("\n".join(anr))
@@ -385,8 +418,8 @@ def cmd_apk(dev: Device, a) -> int:
     aapt2 = find_aapt2()
     for p in paths:
         local = os.path.join(a.pull, os.path.basename(p))
-        dev.run("pull", p, local, timeout=600)
-        if not os.path.isfile(local):
+        pulled = dev.run("pull", p, local, timeout=600)
+        if pulled.returncode or not os.path.isfile(local):  # never hash a stale copy
             print(f"  failed to pull {p}", file=sys.stderr)
             continue
         with open(local, "rb") as fh:
@@ -399,6 +432,7 @@ def cmd_apk(dev: Device, a) -> int:
             for key in (
                 "package:",
                 "sdkVersion:",
+                "minSdkVersion:",  # what current aapt2 prints instead of sdkVersion
                 "targetSdkVersion:",
                 "application-label:",
                 "native-code:",
@@ -481,6 +515,36 @@ def self_test() -> int:
         parse_perm_line("android.permission.FOO")[1] is None,
     )
 
+    check(
+        "no native code reads as none, not 'null'",
+        "no native" in identity("primaryCpuAbi=null")["primaryCpuAbi"],
+    )
+    check(
+        "a version name keeps its spaces",
+        identity("    versionName=1.2 beta\n")["versionName"] == "1.2 beta",
+    )
+    check(
+        "Android 10/11 ': restricted=true' suffix is stripped",
+        requested_permissions({"requested permissions": ["a.READ_SMS: restricted=true"]})
+        == ["a.READ_SMS"],
+    )
+
+    def report(pid: int, proc: str, exc: str) -> str:
+        head = f"12-23 10:00:00.100 {pid} {pid} E AndroidRuntime: "
+        return f"{head}FATAL EXCEPTION: main\n{head}Process: {proc}, PID: {pid}\n{head}{exc}\n"
+
+    log = "--------- beginning of crash\n" + report(900, "com.other", "IllegalState: x")
+    check("another app's crash is not blamed on this one", crash_reports(log, "com.foo") == [])
+    log += report(950, "com.foo:remote", "NullPointerException: y") + report(960, "com.foo.b", "z")
+    got = crash_reports(log, "com.foo")
+    check(
+        "own crash keeps its exception line, look-alike packages are ignored",
+        len(got) == 1 and "NullPointerException" in got[0][-1],
+    )
+    native = "12-23 10:00:00.1 71 71 F DEBUG   : pid: 9, tid: 9, name: x  >>> com.foo <<<"
+    check("a native crash is found too", len(crash_reports(native, "com.foo")) == 1)
+    check("an offline device is an error", bool(ADB_DOWN.search("adb: device 'x' not found")))
+
     check("valid package accepted", bool(PKG_RE.match("com.example.app")))
     for bad in ("foo;touch /tmp/x", "com", "", "no spaces here"):
         check(f"package {bad!r} rejected", not PKG_RE.match(bad))
@@ -507,7 +571,7 @@ def main(argv=None) -> int:
         if name == "report":
             sp.add_argument("--json", action="store_true")
         if name == "crashes":
-            sp.add_argument("--lines", type=int, default=60)
+            sp.add_argument("--lines", type=int, default=60, help="lines to print per crash")
         if name == "apk":
             sp.add_argument("--pull", metavar="DIR", help="copy APKs here and hash them")
 

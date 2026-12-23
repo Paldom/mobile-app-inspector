@@ -36,6 +36,8 @@ ADB_TIMEOUT = 120
 FADE = 0.25
 REMOTE = "/sdcard/walkthrough-rec.mp4"
 SESSION = "session.json"
+# adb's own transport errors, as opposed to a device command that exited non-zero.
+ADB_DOWN = re.compile(r"^(?:adb: |error: )(?:no devices?\b|device\b|more than one\b|closed)", re.M)
 
 FONT_CANDIDATES = {
     "bold": [
@@ -151,11 +153,14 @@ class Device:
     def shell(self, *args, timeout=ADB_TIMEOUT) -> str:
         # `adb shell` joins args and runs them through the DEVICE's sh -- quote each.
         quoted = [shlex.quote(str(a)) for a in args]
-        return (self.run("shell", *quoted, timeout=timeout).stdout or "").replace("\r\n", "\n")
+        r = self.run("shell", *quoted, timeout=timeout)
+        if r.returncode and ADB_DOWN.search(r.stderr or ""):
+            die(f"adb cannot reach {self.serial}: {r.stderr.strip().splitlines()[0]}")
+        return (r.stdout or "").replace("\r\n", "\n")
 
     def size(self) -> tuple[int, int]:
-        # "Override size" wins when set (`wm size WxH`): that is what screenrecord
-        # captures and what the cards must be laid out against.
+        # Only a fallback for the session file: render() measures the recording itself,
+        # because rotation and `start --size` both change what screenrecord writes.
         out = self.shell("wm", "size")
         m = re.search(r"Override size:\s*(\d+)x(\d+)", out) or re.search(
             r"Physical size:\s*(\d+)x(\d+)", out
@@ -187,6 +192,11 @@ def save_session(out: str, data: dict):
 # ---------------------------------------------------------------- commands
 
 
+def restore_touches(dev: Device, prev: str | None) -> None:
+    prev = prev or "0"
+    dev.shell("settings", "put", "system", "show_touches", prev if prev.isdigit() else "0")
+
+
 def cmd_start(a) -> int:
     dev = Device(a.serial)
     if os.path.exists(session_path(a.out)) and not a.force:
@@ -202,6 +212,12 @@ def cmd_start(a) -> int:
         # and the only one available since we cannot draw inside the app.
         dev.shell("settings", "put", "system", "show_touches", "1")
 
+    # "0 = no limit" exists from Android 14; older versions refuse it and stop at 180 s.
+    api = dev.shell("getprop", "ro.build.version.sdk").strip()
+    unlimited = not api.isdigit() or int(api) >= 34
+    if not unlimited:
+        print(f"note: API {api} caps a recording at 180 s.", file=sys.stderr)
+
     cmd = [
         dev.adb,
         "-s",
@@ -209,7 +225,7 @@ def cmd_start(a) -> int:
         "shell",
         "screenrecord",
         "--time-limit",
-        "0",
+        "0" if unlimited else "180",
         "--bit-rate",
         a.bitrate,
     ]
@@ -224,6 +240,8 @@ def cmd_start(a) -> int:
     while time.time() < deadline:
         if proc.poll() is not None:
             err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+            if a.show_touches:
+                restore_touches(dev, prev_touches)
             die(f"screenrecord exited immediately: {err or 'no output'}", 1)
         out = dev.shell("ls", "-ln", REMOTE)
         if REMOTE.split("/")[-1] in out and " 0 " not in out:
@@ -232,6 +250,8 @@ def cmd_start(a) -> int:
         time.sleep(0.25)
     if t0 is None:
         proc.kill()
+        if a.show_touches:
+            restore_touches(dev, prev_touches)
         die(
             "screenrecord never produced a file — the device may not support "
             "recording at this resolution; try --size 720x1600.",
@@ -284,12 +304,11 @@ def cmd_stop(a) -> int:
     # pulling too early yields an unplayable file.
     time.sleep(a.settle)
     if s.get("show_touches"):
-        prev = s.get("prev_show_touches") or "0"
-        dev.shell("settings", "put", "system", "show_touches", prev if prev.isdigit() else "0")
+        restore_touches(dev, s.get("prev_show_touches"))
 
     raw = os.path.join(a.out, "raw.mp4")
-    dev.run("pull", REMOTE, raw, timeout=600)
-    if not os.path.isfile(raw) or os.path.getsize(raw) < 1024:
+    pulled = dev.run("pull", REMOTE, raw, timeout=600)
+    if pulled.returncode or not os.path.isfile(raw) or os.path.getsize(raw) < 1024:
         die("nothing was recorded — the device produced no usable file.", 1)
     dev.shell("rm", "-f", REMOTE)
     s["raw"] = raw
@@ -399,6 +418,29 @@ def probe_duration(path: str) -> float:
         return 0.0
 
 
+def probe_size(path: str) -> tuple[int, int] | None:
+    """Pixel size of the recording. Not the device's: a landscape take is wider than it is
+    tall, and `start --size` records smaller than the screen."""
+    out = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+    ).stdout
+    m = re.match(r"(\d+)x(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def srt_time(t: float) -> str:
     ms = round(t * 1000)
     h, ms = divmod(ms, 3600000)
@@ -463,9 +505,10 @@ def _render_hero(card: dict, width: int, height: int, theme: dict, path: str) ->
     img = Image.new("RGBA", (width, height), (*theme["panel"][:3], theme.get("hero_alpha", 216)))
     d = ImageDraw.Draw(img)
     inner = int(width * 0.82)
-    ft = load_font("bold", max(46, width // 13))
-    fb = load_font("regular", max(28, width // 25))
-    fk = load_font("bold", max(22, width // 34))
+    unit = min(width, height)  # type scales with the short side, or landscape text is huge
+    ft = load_font("bold", max(46, unit // 13))
+    fb = load_font("regular", max(28, unit // 25))
+    fk = load_font("bold", max(22, unit // 34))
     tl = wrap(card["title"], ft, inner, d)
     bl = wrap_multi(card["body"], fb, inner, d) if card.get("body") else []
     lh_t, lh_b = int(ft.size * 1.2), int(fb.size * 1.35)
@@ -500,15 +543,16 @@ def render_card(card: dict, width: int, theme: dict, path: str, height: int = 0)
     hero = card.get("style") == "hero"
     if hero and height:
         return _render_hero(card, width, height, theme, path)
+    unit = min(width, height) if height else width
     margin = int(width * 0.05)
     cw = width - margin * 2
-    pad = int(width * 0.041)
-    bar = max(8, width // 90) if (not hero and theme.get("bar", True)) else 0
+    pad = int(unit * 0.041)
+    bar = max(8, unit // 90) if (not hero and theme.get("bar", True)) else 0
     inner = cw - pad * 2 - bar
 
-    fk = load_font("bold", max(20, width // 36))
-    ft = load_font("bold", max(34, width // (16 if hero else 19)))
-    fb = load_font("regular", max(26, width // 27))
+    fk = load_font("bold", max(20, unit // 36))
+    ft = load_font("bold", max(34, unit // (16 if hero else 19)))
+    fb = load_font("regular", max(26, unit // 27))
     probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     tl = wrap(card["title"], ft, inner, probe)
     bl = wrap_multi(card["body"], fb, inner, probe) if card.get("body") else []
@@ -524,14 +568,14 @@ def render_card(card: dict, width: int, theme: dict, path: str, height: int = 0)
 
     img = Image.new("RGBA", (cw, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    radius = int(width * 0.026)
+    radius = int(unit * 0.026)
     d.rounded_rectangle([0, 0, cw - 1, h - 1], radius=radius, fill=theme["panel"])
     if theme.get("border"):  # hairline highlight — the glass edge
         d.rounded_rectangle(
             [0, 0, cw - 1, h - 1],
             radius=radius,
             outline=theme["border"],
-            width=max(2, width // 400),
+            width=max(2, unit // 400),
         )
     if bar:
         d.rounded_rectangle([0, 0, bar - 1, h - 1], radius=bar // 2, fill=theme["accent"])
@@ -621,7 +665,7 @@ def render(
     name = name or "walkthrough"
     final = os.path.join(out, f"{name}.mp4")
     theme = THEMES.get(s.get("theme") or "glass", THEMES["glass"])
-    width, height = s.get("width", 1080), s.get("height", 1920)
+    width, height = probe_size(raw) or (s.get("width", 1080), s.get("height", 1920))
     cards = sorted(s.get("cards", []), key=lambda c: c["t"])
 
     inputs, filters, cards_dir = ["-i", raw], [], os.path.join(out, "cards")
@@ -631,9 +675,9 @@ def render(
     src_dur = probe_duration(raw)
 
     def remap(x):
-        return x / (speed or 1.0)
+        return x
 
-    out_dur = src_dur / (speed or 1.0)
+    out_dur = src_dur  # --speed is applied once, below, tightened or not
     if tighten and cards:
         dur = src_dur
         segments, warp = warp_plan(dur, cards, gap_speed=gap_speed)
@@ -824,6 +868,11 @@ def self_test() -> int:
         check("card width is inset from the frame", cw == 1080 - 2 * int(1080 * 0.05))
         check("card height grows with content", ch > 100)
         check("card has alpha", Image.open(p).mode == "RGBA")
+        wide, tall = render_card(
+            {"title": "Hi", "body": "Two words"}, 2400, THEMES["coral"], p, 1080
+        )
+        check("a landscape card spans the frame", wide == 2400 - 2 * int(2400 * 0.05))
+        check("...without growing past a third of it", tall < 1080 / 3)
 
         _, h_short = render_card({"title": "Hi", "duration": 3}, 1080, THEMES["coral"], p)
         _, h_long = render_card(

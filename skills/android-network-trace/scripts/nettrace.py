@@ -29,6 +29,8 @@ Exit codes: 0 ok | 1 nothing found / unusable input | 2 usage or device error.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import ipaddress
 import json
 import os
@@ -38,9 +40,13 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import types
 from pathlib import Path
 
 ADB_TIMEOUT = 60
+# adb's own transport errors, as opposed to a device command that exited non-zero.
+ADB_DOWN = re.compile(r"^(?:adb: |error: )(?:no devices?\b|device\b|more than one\b|closed)", re.M)
 MAX_PACKETS = 500_000  # backstop against a huge/hostile pcap
 MAX_NAME = 253  # DNS name length ceiling
 HOSTNAME_RE = re.compile(rb"^[A-Za-z0-9._-]{1,253}$")
@@ -112,6 +118,8 @@ class Device:
             text=True,
             timeout=timeout,
         )
+        if r.returncode and ADB_DOWN.search(r.stderr or ""):
+            die(f"adb cannot reach {self.serial}: {r.stderr.strip().splitlines()[0]}")
         return (r.stdout or "").replace("\r\n", "\n")
 
 
@@ -276,6 +284,13 @@ def _tls_sni(payload: bytes) -> str | None:
     return None
 
 
+def _server(src: str, sport: int, dst: str, dport: int) -> str:
+    """The remote end of a flow, whichever way this packet travels. The lower port is the
+    service; the other is the client's ephemeral port, so replies must not list the
+    device itself as a peer."""
+    return f"{dst}:{dport}" if dport <= sport else f"{src}:{sport}"
+
+
 def scan(path: str) -> dict:
     dns, sni = {}, {}
     peers = {}
@@ -301,10 +316,11 @@ def scan(path: str) -> dict:
             die(
                 f"{path} has link-layer type {r[1]}, which this parser does not "
                 f"handle (it reads Ethernet and raw-IP captures, which is what "
-                f"`adb emu network capture` and emulator -tcpdump produce).",
+                f"`adb emu network capture` and emulator -tcpdump produce). Type 127 is an "
+                f"802.11 capture from the emulator's netsim: open it in Wireshark.",
                 1,
             )
-        proto, _ver, l4, _src, dst = r
+        proto, _ver, l4, src, dst = r
         if proto == 17:  # UDP
             stats["udp"] += 1
             sport = int.from_bytes(l4[0:2], "big") if len(l4) >= 2 else 0
@@ -314,7 +330,8 @@ def scan(path: str) -> dict:
                     dns[name] = dns.get(name, 0) + 1
             elif 443 in (sport, dport):
                 stats["quic"] += 1  # UDP/443 is very likely QUIC/HTTP3
-                peers[f"{dst}:{dport}"] = peers.get(f"{dst}:{dport}", 0) + 1
+                peer = _server(src, sport, dst, dport)
+                peers[peer] = peers.get(peer, 0) + 1
         elif proto == 6:  # TCP
             stats["tcp"] += 1
             if len(l4) >= 13:
@@ -325,7 +342,8 @@ def scan(path: str) -> dict:
                     name = _tls_sni(payload)
                     if name:
                         sni[name] = sni.get(name, 0) + 1
-                peers[f"{dst}:{dport}"] = peers.get(f"{dst}:{dport}", 0) + 1
+                peer = _server(src, int.from_bytes(l4[0:2], "big"), dst, dport)
+                peers[peer] = peers.get(peer, 0) + 1
         else:
             stats["other_l4"] += 1
     return {"dns": dns, "sni": sni, "peers": peers, "stats": stats}
@@ -424,10 +442,30 @@ def cmd_capture(dev: Device, a) -> int:
                 f"private_dns_mode off",
                 file=sys.stderr,
             )
+        if dev.shell("settings", "get", "global", "wifi_on").strip() == "1":
+            print(
+                "warning: Wi-Fi is on. From Android Emulator 36.5 Wi-Fi traffic bypasses this "
+                "capture (it sees only the emulated mobile network), so the app's hosts would be "
+                "missing. Send the traffic over mobile data for the run:  adb shell svc wifi "
+                "disable   (afterwards: adb shell svc wifi enable)",
+                file=sys.stderr,
+            )
         path = os.path.abspath(a.path or "capture.pcap")
+        if not os.access(os.path.dirname(path), os.W_OK):
+            die(f"cannot write to {os.path.dirname(path)}")
         out = dev.emu("network", "capture", "start", path)
+        state = {}
         if "OK" not in out:
-            die(f"could not start capture: {out}", 1)
+            # Current emulators refuse a path: they take a bare file name and write it to
+            # console_out/ inside the AVD. `stop` moves it to where it was asked for.
+            name = os.path.basename(path)
+            avd = (dev.emu("avd", "path").splitlines() or [""])[0].strip()
+            if not os.path.isdir(avd) or "OK" not in dev.emu("network", "capture", "start", name):
+                die(f"could not start capture: {out}", 1)
+            state = {"src": os.path.join(avd, "console_out", name), "dest": path}
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(_state_file("capture", dev.serial), flags, 0o600), "w") as fh:
+            json.dump(state, fh)
         print(
             f"capturing (device-wide) -> {path}\ndrive the app now, then: nettrace.py capture stop"
         )
@@ -435,6 +473,18 @@ def cmd_capture(dev: Device, a) -> int:
     out = dev.emu("network", "capture", "stop")
     if "OK" not in out:
         die(f"could not stop capture: {out} (was one running?)", 1)
+    try:
+        statefile = Path(_state_file("capture", dev.serial))
+        state = json.loads(statefile.read_text())
+        statefile.unlink()
+    except (OSError, ValueError):
+        state = {}
+    if state:
+        try:
+            shutil.move(state["src"], state["dest"])
+        except OSError as e:
+            die(f"capture stopped, but {state['src']} could not be moved: {e}", 1)
+        print(f"saved {state['dest']}")
     print("capture stopped")
     return 0
 
@@ -479,7 +529,10 @@ def cmd_hosts(dev, a) -> int:
                 tags.append("tls-sni")
             print(f"  {n}  [{'+'.join(tags)}]")
     else:
-        print("\nno hostnames recovered.")
+        print(
+            "\nno hostnames recovered. Before concluding that the app was silent: was Wi-Fi off "
+            "(emulator 36.5+ keeps Wi-Fi out of this capture), and Private DNS off?"
+        )
     if s["quic"]:
         print(
             f"\nnote: {s['quic']} UDP/443 packets are QUIC/HTTP3 — their host is "
@@ -517,7 +570,7 @@ def _put_or_delete(dev: Device, key: str, val: str) -> None:
 
 
 def cmd_proxy(dev: Device, a) -> int:
-    statefile = _proxy_state(dev.serial)  # keyed to the ADB serial (multi-emulator safe)
+    statefile = _state_file("proxy", dev.serial)  # keyed to the ADB serial (multi-emulator safe)
     if a.action == "set":
         prior = _get(dev, "http_proxy")
         prior_aux = {k: _get(dev, k) for k in AUX_PROXY_KEYS}
@@ -541,7 +594,7 @@ def cmd_proxy(dev: Device, a) -> int:
         print(
             "start mitmproxy on the host, e.g.:\n"
             f'  mitmdump -s "${{CLAUDE_SKILL_DIR}}/scripts/mitm_capture.py" '
-            f"--set flowout=flows.jsonl --listen-port "
+            f"--set flowout=flows.jsonl --listen-host 127.0.0.1 --listen-port "
             f"{a.hostport.rsplit(':', 1)[-1]}"
         )
         print(
@@ -568,11 +621,13 @@ def cmd_proxy(dev: Device, a) -> int:
         os.remove(statefile)
         return 0
     prior = (st.get("prior") or "").strip()
-    if prior and prior.lower() != "null":
+    if prior and prior.lower() not in ("null", ":0"):
         dev.shell("settings", "put", "global", "http_proxy", prior)
         print(f"proxy restored to prior value: {prior}")
     else:
-        dev.shell("settings", "delete", "global", "http_proxy")
+        # Deleting the key does nothing until a reboot: ConnectivityService ignores an empty
+        # value and keeps the proxy it has in memory. ":0" is what makes it drop it.
+        dev.shell("settings", "put", "global", "http_proxy", ":0")
         print("proxy cleared (no prior value to restore)")
     # Restore the split keys we saved (deleting any we cleared) — this is the half
     # the old code missed, which left global_http_proxy_host/port routing traffic.
@@ -582,11 +637,9 @@ def cmd_proxy(dev: Device, a) -> int:
     return 0
 
 
-def _proxy_state(serial: str) -> str:
-    import tempfile
-
+def _state_file(kind: str, serial: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", serial or "default")
-    return os.path.join(tempfile.gettempdir(), f"nettrace-proxy-{safe}.json")
+    return os.path.join(tempfile.gettempdir(), f"nettrace-{kind}-{safe}.json")
 
 
 def cmd_summarize(dev, a) -> int:
@@ -633,18 +686,16 @@ def _eth(payload: bytes, etype: int) -> bytes:
     return b"\x00" * 6 + b"\x11" * 6 + etype.to_bytes(2, "big") + payload
 
 
-def _ipv4(proto: int, l4: bytes, dst="93.184.216.34") -> bytes:
+def _ipv4(proto: int, l4: bytes, dst="93.184.216.34", src="10.0.2.16") -> bytes:
     hdr = (
         bytes([0x45, 0, 0, 0, 0, 0, 0, 0, 64, proto, 0, 0])
-        + bytes(int(x) for x in ["10", "0", "2", "16"])
-        + bytes(int(x) for x in dst.split("."))
+        + ipaddress.IPv4Address(src).packed
+        + ipaddress.IPv4Address(dst).packed
     )
     return _eth(hdr + l4, 0x0800)
 
 
 def self_test() -> int:
-    import tempfile
-
     fails = []
 
     def check(name, cond):
@@ -683,7 +734,11 @@ def self_test() -> int:
     rec = b"\x16\x03\x01" + len(hs).to_bytes(2, "big") + hs
     tcp = struct.pack(">HHIIBBHHH", 40000, 443, 0, 0, (5 << 4), 0, 0, 0, 0) + rec
 
-    pcap = _build_pcap([_ipv4(17, udp), _ipv4(17, udpc), _ipv4(6, tcp)])
+    # The server's reply: source and destination swapped, no payload.
+    ack = struct.pack(">HHIIBBHHH", 443, 40000, 0, 0, (5 << 4), 0, 0, 0, 0)
+    reply = _ipv4(6, ack, dst="10.0.2.16", src="93.184.216.34")
+
+    pcap = _build_pcap([_ipv4(17, udp), _ipv4(17, udpc), _ipv4(6, tcp), reply])
     with tempfile.NamedTemporaryFile("wb", suffix=".pcap", delete=False) as fh:
         fh.write(pcap)
         path = fh.name
@@ -692,8 +747,11 @@ def self_test() -> int:
         check("DNS query name extracted", "example.com" in res["dns"])
         check("compressed DNS name resolved", "api.example.com" in res["dns"])
         check("TLS SNI extracted", "test.example.org" in res["sni"])
-        check("TCP peer recorded", any(p.endswith(":443") for p in res["peers"]))
-        check("packet count correct", res["stats"]["packets"] == 3)
+        check(
+            "a reply counts for the server, never for the device",
+            res["peers"] == {"93.184.216.34:443": 2},
+        )
+        check("packet count correct", res["stats"]["packets"] == 4)
     finally:
         os.remove(path)
 
@@ -747,9 +805,6 @@ def self_test() -> int:
     a = A()
     a.flows = flows
     a.json = True
-    import contextlib
-    import io
-
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         cmd_summarize(None, a)
@@ -806,9 +861,39 @@ def self_test() -> int:
                 return ""
             return ""
 
-    import types
+    # capture: a current emulator refuses paths and writes into the AVD's console_out/
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, "avd", "console_out"))
+        dest = os.path.join(td, "my run.pcap")
 
-    sf = _proxy_state(FakeDev.serial)
+        class NewEmulator:
+            serial = "selftest-capture"
+
+            def shell(self, *args, timeout=None):
+                return "null"
+
+            def emu(self, *args, timeout=None):
+                if args[:2] == ("avd", "path"):
+                    return os.path.join(td, "avd") + "\nOK"
+                if args[2] == "start" and "/" in args[3]:
+                    return "KO: bare file name only"
+                if args[2] == "start":
+                    Path(td, "avd", "console_out", args[3]).write_bytes(b"pcap")
+                return "OK"
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            cmd_capture(NewEmulator(), types.SimpleNamespace(action="start", path=dest))
+            cmd_capture(NewEmulator(), types.SimpleNamespace(action="stop", path=None))
+        check(
+            "a capture written inside the AVD lands where it was asked for",
+            Path(dest).read_bytes() == b"pcap",
+        )
+        check(
+            "capture state is removed",
+            not os.path.exists(_state_file("capture", NewEmulator.serial)),
+        )
+
+    sf = _state_file("proxy", FakeDev.serial)
     if os.path.exists(sf):
         os.remove(sf)
     # No prior proxy at all: set then clear must remove every proxy key.
@@ -820,7 +905,10 @@ def self_test() -> int:
         "set clears split keys so they can't override", not any(k in store for k in AUX_PROXY_KEYS)
     )
     cmd_proxy(dev, types.SimpleNamespace(action="clear"))
-    check("clear removes the composite http_proxy", "http_proxy" not in store)
+    check(
+        "clear writes ':0' (deleting the key leaves the proxy active)",
+        store.get("http_proxy") == ":0",
+    )
     check(
         "clear leaves no split keys behind (the fixed bug)",
         not any(k in store for k in AUX_PROXY_KEYS),

@@ -32,6 +32,8 @@ from urllib.parse import parse_qs, urlparse
 
 ADB_TIMEOUT = 120
 PLAY_STORE_PKG = "com.android.vending"
+# adb's own transport errors, as opposed to a device command that exited non-zero.
+ADB_DOWN = re.compile(r"^(?:adb: |error: )(?:no devices?\b|device\b|more than one\b|closed)", re.M)
 # A package name: dot-separated Java identifiers, at least two segments.
 PKG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 
@@ -126,7 +128,11 @@ class Device:
         # `adb shell` joins its arguments and runs them through the DEVICE's sh,
         # so an unquoted `;` in any value executes on the device. Quote each one.
         quoted = [shlex.quote(str(a)) for a in args]
-        return (self.run("shell", *quoted, timeout=timeout).stdout or "").replace("\r\n", "\n")
+        r = self.run("shell", *quoted, timeout=timeout)
+        if r.returncode and ADB_DOWN.search(r.stderr or ""):
+            # Without this an offline device reads as "not installed".
+            die(f"adb cannot reach {self.serial}: {r.stderr.strip().splitlines()[0]}")
+        return (r.stdout or "").replace("\r\n", "\n")
 
     def user(self) -> str:
         """Foreground Android user; a work profile makes a hardcoded 0 wrong."""
@@ -343,7 +349,7 @@ def cmd_install_apk(a) -> int:
         if not os.path.isfile(f):
             die(f"no such file: {f}")
     args = ["install-multiple"] if len(a.apks) > 1 else ["install"]
-    args += ["-r", "-g", *list(a.apks)]
+    args += ["-r", *(["-g"] if a.grant else []), *a.apks]
     r = dev.run(*args, timeout=600)
     out = ((r.stdout or "") + (r.stderr or "")).strip()
     if "Success" in out:
@@ -363,6 +369,8 @@ INSTALL_ERRORS = {
     "(this deletes its data).",
     "INSTALL_FAILED_MISSING_SPLIT": "only the base APK was supplied. Pass every split to install-multiple.",
     "INSTALL_FAILED_OLDER_SDK": "the app's minSdkVersion is above this device's API level.",
+    "INSTALL_FAILED_DEPRECATED_SDK_VERSION": "the app targets an API level this Android version no longer installs. "
+    "For a test, `adb install --bypass-low-target-sdk-block` overrides it.",
     "INSTALL_FAILED_INSUFFICIENT_STORAGE": "the device is out of space; wipe the AVD or free storage.",
     "INSTALL_PARSE_FAILED_NO_CERTIFICATES": "the APK is unsigned.",
 }
@@ -420,7 +428,10 @@ def cmd_launch(a) -> int:
     time.sleep(a.settle)
     focus = dev.focus()
     print(f"launched {comp}\nfocus={focus}")
-    if pkg not in focus:
+    if "permissioncontroller/" in focus:
+        print(f"{pkg} is asking for a permission: its prompt is in front, the app is behind it.")
+        return 0
+    if not focus.startswith(pkg + "/"):
         print(
             f"warning: {pkg} is not in the foreground after launch — it may have "
             f"crashed on start, or shown a splash that redirected. Check "
@@ -487,6 +498,11 @@ def self_test() -> int:
     if not ok:
         fails.append("errors")
 
+    ok = bool(ADB_DOWN.search("error: device offline\n")) and not ADB_DOWN.search("Error: no")
+    print(f"{'PASS' if ok else 'FAIL'} an offline device is told apart from a failing command")
+    if not ok:
+        fails.append("offline")
+
     print(f"RESULT: {'ok' if not fails else 'fail'}")
     return 1 if fails else 0
 
@@ -517,6 +533,12 @@ def main(argv=None) -> int:
 
     i = sub.add_parser("install-apk", help="sideload an APK you already have")
     i.add_argument("apks", nargs="+", help="base.apk [split1.apk ...]")
+    i.add_argument(
+        "--no-grant",
+        dest="grant",
+        action="store_false",
+        help="leave runtime permissions ungranted, so the app has to ask (privacy reviews)",
+    )
 
     w = sub.add_parser("wait-installed", help="poll until the package appears")
     ref_arg(w)

@@ -5,6 +5,85 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [SemVer](https://semver.org) on the plugin manifest
 (breaking skill-interface change → major, new skill → minor, fix → patch).
 
+## [Unreleased]
+
+## [0.4.0] - 2026-12-23
+
+### Added
+- `play-store-app-install`: `install-apk --no-grant` leaves runtime permissions for the
+  app to ask for. Three skills advised this for privacy reviews, and no command did it.
+- `android-apk-analysis`: the text report prints the Google Play release gates, which were
+  only in the JSON. The 16 KB gate also checks the zip alignment of uncompressed libraries,
+  as `zipalign -c -P 16 4` does. `references/toolkit.md` lists the current requirements
+  with dates and sources.
+- `android-device-matrix`: `plan` works without a device. An interrupted sweep has the
+  verdict `incomplete` and exit code 130; it used to read `pass`.
+- Notes on Android 17 (Encrypted Client Hello), on orientation locks that large screens
+  ignore since Android 16, on Google's developer verification, and on the Android CLI.
+- Quality cases with automatic checks for eleven of the twelve skills.
+
+### Changed
+- **`android-network-trace`: turn Wi-Fi off for a capture.** Since Android Emulator 36.5
+  Wi-Fi traffic no longer passes through it, and an app looks silent. `capture start` warns,
+  and it works with emulators that only accept a bare file name.
+- **Target API gate raised to 36**, the Google Play rule since 31 August 2026 (Wear OS and
+  Automotive 35, TV 34). The 16 KB gate warns until 1 February 2027, then fails, and does
+  not apply below target API 35.
+- `play-store-listing` pins `google-play-scraper` 1.4.0.
+- `android-app-review`: `build` refuses template text left in `review.json` and unknown
+  severities. A "critical" finding used to vanish from the verdict.
+- README rewritten: who it is for, what you get, what each skill needs, honest limits.
+- skillskit 0.4 tooling: live evals against a real agent and stricter checks. The landscape,
+  crash, capture and proxy fixes were also run on an Android 15 emulator.
+
+### Fixed
+- `android-app-review`: `--out <run>/review.html` overwrote the reviewer's own
+  `review.json`. A run without device data was described as real hardware.
+- `android-apk-analysis`: the secrets layer never worked, because it called apkleaks with an
+  option that does not exist. A tool that crashed was reported as `ran`; it is `failed` now.
+  Permissions from `uses-permission-sdk-23` and 19 dangerous permissions were not reported,
+  a mistyped layer name ran nothing without a word, and an `.xapk` could be judged by a
+  language split.
+- `android-package-diagnostics`: `crashes` blamed this app for other apps' crashes, dropped
+  the exception line, and never found an ANR, because it read the wrong log buffer.
+- `android-ui-driver`: in landscape every control in the right part of the screen was
+  missing. `type` turned `100%` into `100%%`.
+- Eight scripts reported success, "not installed" or "no crashes" when adb had lost the
+  device. All of them now stop with an error.
+- `android-network-trace`: `proxy clear` left the proxy active until a reboot, and the list
+  of peers contained the device itself.
+- `android-walkthrough-video`: cards were cut off or misplaced in landscape takes and with
+  `start --size`. `--speed` with `--no-tighten` was applied twice and cut the video short.
+  Recording works on Android 13 and older, and a failed start restores the touch indicators.
+- `android-device-matrix`: an old native crash failed every cell, `tablet-landscape` tested
+  portrait, snapshots stopped at 50 elements, and restore could switch on Wi-Fi or grant a
+  permission that had been off.
+- `android-app-profiling`: a phone named with `--serial` was labelled an emulator. A failed
+  trace download could return an older file. The hot-start limit is 1 second, and
+  `cmd package compile` needs no root.
+- `play-store-listing`: the end of the reviews was reported as a rate limit, and an error on
+  a later page threw away the reviews already fetched.
+- `android-ux-audit`: a cut-off snapshot passed as a complete audit. It warns now.
+- `docs/full-review-prompt.md` was longer than the 4,000 characters `/goal` accepts.
+- Install steps: the SDK folder that Homebrew uses, Ghidra as a formula, APKiD's ready-made
+  wheels. Links to the authorized-use page work in installed skills.
+
+### Security
+- `google-play-scraper` before 1.3.0, including the version pinned until now, switches off
+  TLS certificate checks for the whole Python process. The pin is raised, and the script
+  turns the checks back on when it finds an older version.
+- The HTML report embedded secrets found by the APK scan in full. It shows fingerprints.
+- An APK whose file name contains a shell command could run it through apkleaks. The tool
+  now gets a copy with a safe name, and the tracker scanner sees only the APK, read-only,
+  instead of its whole folder.
+- `android-intent-probe` skips deep links such as `myapp://logout`; only component names
+  were checked before. `android-intent-probe` and `android-device-matrix` refuse a phone
+  that was not named with `--serial`.
+- The suggested mitmproxy command listens on this computer only, and captured flows are
+  readable by the owner only.
+- The listing, APK, network, diagnostics and UX skills now say that app text, reviews,
+  hostnames and log lines are untrusted. Before, three of the twelve skills did.
+
 ## [0.3.0] - 2026-08-31
 
 ### Added

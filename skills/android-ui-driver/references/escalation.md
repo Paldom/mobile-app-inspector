@@ -6,7 +6,8 @@ Play emulator image. That buys zero setup at the cost of real ceilings. This
 page names the ceilings and the escalation for each.
 
 **Contents:** [Honest positioning](#honest-positioning) ·
-[Ceilings](#ceilings-and-what-to-move-to) · [uiautomator2](#uiautomator2-python) ·
+[Ceilings](#ceilings-and-what-to-move-to) · [Android CLI](#android-cli-google) ·
+[uiautomator2](#uiautomator2-python) ·
 [Appium](#appium--uiautomator2-driver) · [Maestro](#maestro) ·
 [WebViews](#webviews) · [Choosing](#choosing)
 
@@ -31,12 +32,27 @@ claim raw adb is faster; claim it is dependency-free.
 | Ceiling | Measured / observed | Escalate to |
 | --- | --- | --- |
 | ~2 s per hierarchy dump | 1.95–2.20 s, API 35 arm64 emulator | uiautomator2 (persistent on-device HTTP server) |
+| "could not get idle state" on a screen that never rests (video, spinner) | `uiautomator dump` waits for idle and has no switch for it | Android CLI `android layout --no-idle` |
 | Non-ASCII text input impossible | `input text 'café'` throws `NullPointerException` in `InputShellCommand.sendText`, types nothing; no `cmd clipboard` on the image | uiautomator2 `send_keys`, or an IME such as ADBKeyBoard |
 | No background dialog handling | permission prompts must be handled inline | uiautomator2 watchers, Maestro's built-in handling |
 | No WebView DOM | WebView is one opaque subtree in the native hierarchy | Appium context switch, or CDP (below) |
 | Flaky-by-default waits | you write the polling | Maestro's zero-wait retries |
 | Maintained regression suite | this is a driver, not a test framework | Maestro flows or Appium + a runner |
 | Multi-device / grid | single device by design | Appium |
+
+## Android CLI (Google)
+
+Google's own command line for agents. It is part of the SDK command-line tools;
+`command -v android` tells you whether it is there.
+
+```bash
+android layout --pretty --no-idle                       # UI tree as JSON, without waiting for idle
+android screen capture --annotate --output=screen.png   # screenshot with numbered boxes
+```
+
+Reach for it when `snap` keeps failing on an animated screen, or when the
+elements are visible but missing from the hierarchy. It records which commands
+are used; `--no-metrics` turns that off.
 
 ## uiautomator2 (Python)
 

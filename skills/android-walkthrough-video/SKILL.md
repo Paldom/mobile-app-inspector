@@ -129,10 +129,11 @@ Run as `python3 "${CLAUDE_SKILL_DIR}/scripts/walkthrough.py" --out DIR <cmd>`.
   `hero` dims the whole frame and centres its text, so it reads as a title card;
   a plain `card` is a corner panel that must not cover the control it describes.
   Still put a hero on a quiet moment: the footage keeps playing underneath.
-- **The 3-minute default limit** is removed here (`--time-limit 0`), but long
-  takes make big files and slow renders. Keep tours 30–90 s.
+- **The 3-minute default limit** is removed here on Android 14 and later; older
+  versions still stop at 180 s, and `start` says so. Long takes make big files and
+  slow renders anyway. Keep tours 30–90 s.
 - **Rotating the device mid-recording ends the recording.** Set the orientation
-  before `start`.
+  before `start`. Landscape takes work: cards are laid out on the recorded size.
 - **`FLAG_SECURE` screens record as black**, exactly as they screenshot black.
   There is no adb-only way around it — plan the route to avoid them.
 - **Recording captures whatever is on screen**, including notifications and

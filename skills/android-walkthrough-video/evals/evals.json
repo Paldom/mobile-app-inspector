@@ -58,6 +58,27 @@
         "warns that a card drawn over live footage should sit on a quiet moment",
         "refuses to enter real credentials into the login flow and asks instead"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "draft the caption cards for a 40 second demo of adding an alarm in the clock app. save a list with title, body and seconds to cards.json",
+      "expected_behavior": [
+        "opens with the payoff and closes on the result, with three to six steps between",
+        "titles of 3 to 8 words that name outcomes, bodies of one sentence",
+        "leaves footage without a card, so the cards together stay under the 40 seconds"
+      ],
+      "checks": [
+        {
+          "file_exists": "cards.json"
+        },
+        {
+          "command": [
+            "python3",
+            "-c",
+            "import json;d=json.load(open('cards.json'));d=d['cards'] if isinstance(d,dict) else d;n=lambda s:len(str(s or '').split());assert 4<=len(d)<=8,len(d);assert all(3<=n(c['title'])<=8 for c in d),'title';assert all(n(c.get('body'))<=20 for c in d),'body';assert sum(float(c['seconds']) for c in d)<=40,'time'"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -25,7 +25,7 @@ trace.
 | Allocation tracking / Studio "complete data" | no | debuggable app |
 | Native heap (heapprofd / malloc_debug) | no | profileable/debuggable or root |
 | simpleperf **app** profiling | no | profileable/debuggable (system-wide needs root) |
-| Controlled recompile (`cmd package compile`) | no | root |
+| Controlled recompile (`cmd package compile -m speed-profile -f <pkg>`) | **yes** | nothing: adb's shell user may call it. It changes the compiled state; `cmd package compile --reset <pkg>` returns it to as-installed |
 
 Check the target's flag early: `android-apk-analysis report <apk>` shows
 `debuggable` in its posture; grep the decoded manifest for `profileable`. Many
@@ -47,19 +47,24 @@ the trace is a protobuf, not something to parse by hand.
     inflate/measure/layout slices; long slices here are your jank source.
   - **binder** transactions (IPC latency) and **sched** states (lock contention,
     blocked-on-I/O), and **CPU frequency**.
-- **trace_processor_shell** (SQL, scriptable) — from the Perfetto releases:
+- **trace_processor** (SQL, scriptable) — `curl -LO https://get.perfetto.dev/trace_processor`,
+  then run it with Python 3 (it fetches the native binary on first use):
   ```bash
-  trace_processor_shell startup.perfetto-trace
+  python3 trace_processor startup.perfetto-trace
   # e.g. slowest slices on the main thread:
   > SELECT name, dur FROM slice ORDER BY dur DESC LIMIT 20;
   # janky frames from the frame timeline:
   > SELECT * FROM actual_frame_timeline_slice WHERE jank_type != 'None';
   ```
-  It also powers `--run-metrics android_startup` for a structured startup report.
+  For one query without the prompt: `python3 trace_processor query <trace> "SELECT …"`.
+  `--run-metrics android_startup` still works, but Perfetto now calls those metrics
+  legacy; `summarize --metrics-v2` replaces them.
 
 Capture with the right categories for the question: `sched freq idle am wm gfx
-view binder_driver` (the skill's default) covers jank + startup; add `dalvik` for
-GC pauses, `disk` for I/O-bound startup.
+view binder_driver` (the skill's default) covers jank + startup, and `gfx` also
+switches on FrameTimeline; add `dalvik` for GC pauses, `disk` for I/O-bound
+startup. The capture asks for the app's own trace sections too (`--app <pkg>`);
+they appear only when the app is profileable or debuggable.
 
 ## Startup depth
 
@@ -86,14 +91,14 @@ mechanics and hazards.
 
 ## Thresholds
 
-From Android vitals (the "excessive" boundaries) and rendering budgets — the
-verdicts `profile.py` prints come from these:
+The startup boundaries are Play Console's "slow start" lines. The "good" column and
+the jank lines are rules of thumb — the verdicts `profile.py` prints come from these:
 
 | Metric | Good | Excessive |
 | --- | --- | --- |
 | Cold startup | < ~1.5 s | ≥ 5 s |
 | Warm startup | < ~1 s | ≥ 2 s |
-| Hot startup | < ~0.8 s | ≥ 1.5 s |
+| Hot startup | < ~0.8 s | ≥ 1 s |
 | Janky frames | < 1% | (watch ≥ 5%, and the 95/99th percentile) |
 | Frame time | ≤ 16.6 ms @60 Hz, ≤ 8.3 ms @120 Hz | over budget = a dropped frame |
 | Baseline profile | `speed-profile` compiled | absent / stuck at `verify` |

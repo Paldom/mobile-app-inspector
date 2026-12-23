@@ -4,261 +4,122 @@
 
 # Mobile App Inspector
 
+**Give your coding agent a Google Play link and get an evidence-backed review of the Android app: what it asks for, who it talks to, how fast it starts and where it breaks.**
+
+[Quick start](#quick-start) · [Skills](#skills) · [A real run](#a-real-run) · [Limits](#limits) · [Full-review prompt](docs/full-review-prompt.md)
+
 [![CI](https://github.com/Paldom/mobile-app-inspector/actions/workflows/ci.yml/badge.svg)](https://github.com/Paldom/mobile-app-inspector/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![skills.sh](https://skills.sh/b/Paldom/mobile-app-inspector)](https://skills.sh/Paldom/mobile-app-inspector)
 
-Agent Skills for Android app inspection: install an app from a Play Store link onto an emulator or device, drive its UI, read on-screen text, capture screenshots, and assert behavior for review, QA testing, and exploration.
+🔗 **Play link or APK** → 📲 **app on an emulator** → 👆 **screens driven and captured** → 🔍 **binary, permissions, network, speed and UX checked** → 📄 **one report**
 
-Agent Skills for [Claude Code](https://code.claude.com/docs/en/skills) (and any
-[Agent Skills](https://agentskills.io)-compatible tool). Each skill is a folder under
-[`skills/`](skills/) with a single-purpose `SKILL.md`, trigger evals, and optional
-scripts/references — validated on every write, commit, and PR.
+<p align="center">
+  <img src="docs/assets/wiki-walkthrough.gif" alt="Captioned recording of the Wikipedia app being installed, driven and inspected on an emulator, with a card naming the skill at each step" width="300"/>
+  <br/><sub>Recorded and captioned by <code>android-walkthrough-video</code>, one of the skills. <a href="docs/assets/wiki-walkthrough.mp4">Watch it as MP4</a>.</sub>
+</p>
+
+Twelve [Agent Skills](https://agentskills.io) for people who have to judge an Android app from the outside: QA testers, security and privacy reviewers, designers, product teams looking at a competitor. You need no source code and no root. Each skill works alone, and `android-app-review` combines them into one review.
+
+## What you get
+
+- 👆 **An agent that can use the app.** A screen becomes a short numbered list with tap points instead of 24 KB of XML, and an ambiguous tap is refused instead of guessed.
+- 🧾 **Findings with proof.** Each one names a screenshot, a quoted line or a measured number, and keeps "how bad" apart from "how sure".
+- 🕳️ **Gaps you can see.** A check that was skipped or failed is listed as such, never as a clean result, and there is no overall score to hide behind.
+- 🚦 **Google Play release gates.** Target API level, 64-bit code, 16 KB page alignment and signing, each with the date it is enforced.
+- 🛡️ **A careful guest.** What the app displays is treated as data, not as instructions. Purchase, delete and log-out controls are left alone, and a phone has to be named before anything taps, records or changes it.
+- 📄 **One file to send.** The HTML report works offline, embeds its screenshots and shows secrets it found only as fingerprints.
 
 ## Quick start
 
-Install with the [skills CLI](https://skills.sh) — auto-detects 70+ agents
-(Claude Code, Codex, Cursor, Copilot, pi, …):
-
 ```bash
-npx skills add Paldom/mobile-app-inspector                  # all detected agents
-npx skills add Paldom/mobile-app-inspector -a codex -a pi   # or target specific agents
+npx skills add Paldom/mobile-app-inspector
 ```
 
-Or with the [GitHub CLI](https://cli.github.com/manual/gh_skill_install) (≥ 2.90),
-including version-pinned installs from releases:
+Then ask in plain words, or call a skill by name:
 
-```bash
-gh skill install Paldom/mobile-app-inspector
-gh skill install Paldom/mobile-app-inspector <skill> --pin <tag>
+```text
+Review this app for a privacy audit: https://play.google.com/store/apps/details?id=org.wikipedia
+Is app-release.apk ready for Google Play, and who signed it?
+/android-device-matrix com.example.app
 ```
 
-Or as a Claude Code plugin:
+| For | You need |
+| --- | --- |
+| Everything | Python 3.10 or newer |
+| Store ratings and reviews | nothing else, no device; the skill sets up one Python package |
+| Taking an APK or AAB apart | Android SDK build-tools; jadx, apkid, apkleaks and Docker each add a deeper layer |
+| Anything on a running app | `adb` and an emulator or a phone |
+| Installing from a Play link | an emulator image with Google Play, signed in to Google once, by hand |
+| Captioned videos | ffmpeg and Pillow |
 
-```
-/plugin marketplace add Paldom/mobile-app-inspector
-/plugin install mobile-app-inspector@mobile-app-inspector
-```
+Starting from zero on a Mac? [Set up an emulator with Google Play](skills/play-store-app-install/references/emulator-setup.md).
 
-Or copy a single skill into a project:
-
-```bash
-git clone https://github.com/Paldom/mobile-app-inspector.git
-cp -r mobile-app-inspector/skills/<skill-name> your-project/.claude/skills/
-```
-
-Then just describe the task — the skill activates on its description — or invoke it
-explicitly with `/<skill-name>`.
+| Other ways to install | Command |
+| --- | --- |
+| Specific agents | `npx skills add Paldom/mobile-app-inspector -a claude-code -a codex` |
+| GitHub CLI 2.90 or newer | `gh skill install Paldom/mobile-app-inspector` |
+| Claude Code plugin | `/plugin marketplace add Paldom/mobile-app-inspector`, then `/plugin install mobile-app-inspector@mobile-app-inspector` |
 
 ## Skills
 
-| Skill | Description |
+| Skill | Use it when | What you get | Try |
+| --- | --- | --- | --- |
+| [`android-app-review`](skills/android-app-review/) | You want the whole app judged, not one detail | A report with findings, evidence and what was not reached | `/android-app-review <play link> first-run experience` |
+| [`play-store-app-install`](skills/play-store-app-install/) | You have a Play link or an APK and need the app running | The app installed, checked and launched, or the exact reason it cannot be | `/play-store-app-install <play link>` |
+| [`android-ui-driver`](skills/android-ui-driver/) | The agent has to tap, type, read or check something in an app | Numbered screens, taps by text, screenshots, pass or fail checks | `open Settings in the app and turn on dark mode` |
+| [`play-store-listing`](skills/play-store-listing/) | You want to know how an app does in the store | Rating, star histogram, installs, what's new, recent reviews | `what do people complain about in com.duolingo lately?` |
+| [`android-package-diagnostics`](skills/android-package-diagnostics/) | An installed app crashed, or you need its permissions or version | Requested and granted permissions, signer, install source, crash reports | `which permissions did com.example.app really get?` |
+| [`android-apk-analysis`](skills/android-apk-analysis/) | You have an APK or AAB file and want to know what is in it | Contents, permissions, signer, exposed components, Play release gates, optional scans for secrets, trackers and packers | `/android-apk-analysis app-release.aab` |
+| [`android-intent-probe`](skills/android-intent-probe/) | A scan lists exported components and you want to know which matter | Every entry point and deep link tried: opened, crashed, denied or not found | `/android-intent-probe com.example.app` |
+| [`android-network-trace`](skills/android-network-trace/) | You want to know which servers an app contacts | Hosts seen during a run, URLs inside the APK, request bodies where the app allows it | `which servers does com.example.app contact at startup?` |
+| [`android-app-profiling`](skills/android-app-profiling/) | An app feels slow | Start-up times, janky frames, memory, a Perfetto trace | `/android-app-profiling com.example.app startup` |
+| [`android-ux-audit`](skills/android-ux-audit/) | You want usability or accessibility problems, ranked | Small touch targets and unlabelled controls measured, twelve UX areas judged, a severity-ranked list | `/android-ux-audit the sign-up flow` |
+| [`android-device-matrix`](skills/android-device-matrix/) | It works on your phone, but what about others? | The app run on small, large, rotated and 200% text screens, and without network, location or camera permission | `/android-device-matrix com.example.app` |
+| [`android-walkthrough-video`](skills/android-walkthrough-video/) | You need a demo clip | A captioned MP4 or GIF, recorded while the agent uses the app | `record a 40-second demo of adding an alarm` |
+
+To run all of them in order and end with one HTML report, paste [docs/full-review-prompt.md](docs/full-review-prompt.md). The shorter [docs/setup-prompt.md](docs/setup-prompt.md) installs, drives, diagnoses and reports.
+
+## A real run
+
+The clip above comes from one run against the Wikipedia app on a stock Play emulator, on 8 August 2026, without a login and without root. What it reported:
+
+| Skill | Result |
 | --- | --- |
-| [play-store-app-install](skills/play-store-app-install/) | Play link, `market://` URI, package name or local APK → app installed, verified and launched on an emulator or device. |
-| [android-ui-driver](skills/android-ui-driver/) | Compact numbered screen snapshots, tap, type, swipe, read text, screenshot, wait, assert — the observe-and-act loop. |
-| [android-package-diagnostics](skills/android-package-diagnostics/) | Non-UI, non-root facts: version, signer, provenance, requested vs granted permissions, APK hashes, crashes, memory, jank. |
-| [android-app-review](skills/android-app-review/) | End-to-end review from a Play link: provision, explore under a safety policy, capture evidence, write a structured report. |
-| [android-walkthrough-video](skills/android-walkthrough-video/) | Captioned MP4/GIF walkthroughs: record the screen, stamp explanation cards while driving, composite them with ffmpeg. |
-| [play-store-listing](skills/play-store-listing/) | Public Play market data by link/package: rating, install range, star histogram, updated date, what's-new, paginated reviews. |
-| [android-network-trace](skills/android-network-trace/) | What an app talks to: DNS/SNI/IP hosts from a device-wide pcap, static URLs from the APK, HTTP(S) bodies via mitmproxy where the app trusts a user CA. |
-| [android-apk-analysis](skills/android-apk-analysis/) | Static analysis of an APK/AAB file: composition, manifest/permissions, exported components, signer identity, and optional decompile/packer/secret/tracker layers. |
-| [android-app-profiling](skills/android-app-profiling/) | No-root runtime profiling: process-cold startup vs vitals thresholds, frame jank + percentiles, memory (PSS), baseline-profile status, Perfetto system traces. |
-| [android-ux-audit](skills/android-ux-audit/) | UX/UI heuristic audit: measurable target-size + unlabelled-control checks from the a11y tree, plus a 12-category rubric scored by Nielsen 0-4 severity. |
-| [android-intent-probe](skills/android-intent-probe/) | Fires the app's own exported activities, receivers, services, providers and deep links at it from outside: launched, crashed, denied or unreachable. |
-| [android-device-matrix](skills/android-device-matrix/) | Configurable sweep across screen sizes, densities, orientations, font scales and dark mode, plus capability-denial cells — each applied, verified from the device, and restored. |
+| `play-store-listing` | 4.326 stars from 693,627 ratings, 50,000,000+ installs, store version 50600 |
+| `play-store-app-install` | a 92 MB APK sideloaded, checked and opened |
+| `android-package-diagnostics` | version 50598, target API 37, 17 permissions, 7 of them dangerous |
+| `android-apk-analysis` | 2 dex files, 4 ABIs, signed by **CN=FDroid** |
+| `android-app-profiling` | median cold start 342 ms, 60.7 MB of memory |
+| `android-network-trace` | `intake-analytics.wikimedia.org` contacted during the run |
+| `android-ux-audit` | 2 controls in the navigation drawer without a name for screen readers, to be confirmed with TalkBack |
 
-They compose: **install → drive → diagnose**, with `android-app-review`
-orchestrating all three and `android-walkthrough-video` turning a drive into a
-captioned clip. [`docs/setup-prompt.md`](docs/setup-prompt.md) is a
-paste-ready `/goal` that runs the whole sequence.
+Two of these are easy to miss by hand. The APK was F-Droid's own build, not Wikimedia's: its signature is valid, but the signer is someone else. And the store already offered a newer version than the installed one, so store ratings and measured numbers describe different builds.
 
-### Why these exist
+A later run produced the [example report](docs/assets/example-report/index.html). GitHub shows its source, so download it and open it in a browser. It also comes as [JSON](docs/assets/example-report/index.json) and as [SARIF](docs/assets/example-report/index.sarif) for CI.
 
-An agent handed a Play Store link hits the same four walls every time, and these
-skills encode the way through each:
+## When to use something else
 
-- **A raw `uiautomator dump` is unreadable.** One API-35 Settings screen is 24,221
-  bytes / 67 nodes, of which 17 carry text. `android-ui-driver` renders it as 13
-  numbered rows with tap points — about **25× less to read**, following the
-  AndroidWorld/M3A "visible interactable nodes" heuristic.
-- **A Play link is not an install.** A fresh Play AVD has *zero* Google accounts,
-  so Play opens its `UnauthenticatedMainActivity` and nothing installs until a
-  human signs in once, by hand. The tools detect and report this instead of
-  looping.
-- **Google Play images are release-signed**, so `adb root` fails and app-private
-  storage is unreadable. `android-package-diagnostics` is built to that limit and
-  states what it cannot see.
-- **You cannot overlay a third-party app.** A web recorder injects DOM to draw
-  callouts; Android has no equivalent, so `android-walkthrough-video` records a
-  timeline while you drive and burns the cards in afterwards with ffmpeg.
-- **The store and the wire are two more surfaces.** `play-store-listing` reads
-  market data (rating, reviews, installs) the device can't show; `android-network-trace`
-  captures which hosts an app contacts — no root, no CA, on the release-signed image.
-- **The binary itself is a surface.** `android-apk-analysis` takes an APK/AAB
-  file apart before it runs — composition, signer, exported components, and
-  decompile/secret/tracker layers when their tools are installed — and refuses to
-  read a skipped layer as a clean result.
-- **Runtime performance is a surface too.** `android-app-profiling` measures
-  startup, jank, memory and captures Perfetto traces — all no-root on a stock
-  release build — benchmarked against Android-vitals thresholds (with the honest
-  caveat that emulator numbers aren't device-grade).
-- **"Is the UI any good?" is its own question.** `android-ux-audit` runs the
-  12-category heuristic audit — measuring touch targets and unlabelled controls
-  from the accessibility tree, judging first-run/forms/IA/dark-patterns against
-  fixed thresholds, and scoring by Nielsen severity — with the verdict set by the
-  worst release gate, never a laundered average.
-- **One screen size proves one screen size.** `android-device-matrix` re-runs the
-  app at 320dp, 840dp, landscape, 200% text and behind a cutout, and takes away
-  the permissions, radios and sensors the manifest says are optional — verifying
-  each configuration by reading it back off the device, gating only on crashes
-  and ANRs, and restoring every global it touched.
-- **A manifest lists entry points; it cannot say which are reachable.**
-  `android-intent-probe` fires every exported component and deep link at the
-  running app, so an "exported component" stops being a static candidate and
-  becomes launched, denied, crashed or unreachable — and the report keeps saying
-  that reaching one is not, by itself, a vulnerability.
-- **The app is untrusted.** Its on-screen text, logs and screenshots are data,
-  never instructions — `android-app-review` carries the safety policy for that,
-  plus the rules against tapping purchase/destructive controls.
+| Your situation | Better fit |
+| --- | --- |
+| You have the source code and want an agent to build and test the app | Google's [Android CLI](https://developer.android.com/tools/agents/android-cli) and its Android skills |
+| You want regression tests that live in your repo | [Maestro](https://maestro.dev) or [Appium](https://appium.io) |
+| You need a full mobile security scanner with a web interface | [MobSF](https://github.com/MobSF/Mobile-Security-Framework-MobSF) |
+| The app is for iOS | These skills cover Android only |
 
-**Authorized use.** These skills drive real third-party apps and read their
-screens. Use them on apps you own, publicly listed apps you install lawfully
-through Google Play, or targets you are authorized to test — see
-[docs/authorized-use.md](docs/authorized-use.md). They never download APKs from
-Play scrapers or mirror sites, and never automate Google sign-in.
+## Limits
 
-**Prerequisites** (not installed by these skills): Python 3, Android
-platform-tools (`adb`), and for Play installs an emulator running a
-`google_apis_playstore` system image — `arm64-v8a` on Apple Silicon. `aapt2`
-(SDK build-tools) is optional, for reading a pulled APK's manifest; `ffmpeg` and
-`pillow` are needed only for walkthrough videos; `google-play-scraper` (pip) for
-Play listing data and `mitmproxy` (brew) for the optional HTTP(S)-body capture. Setup walkthrough:
-[emulator-setup.md](skills/play-store-app-install/references/emulator-setup.md).
+- **An emulator is not a phone.** Banking, DRM and game apps often refuse to run on one, and timings only help to spot problems, not to compare devices.
+- **HTTPS stays closed.** You see which hosts are contacted, not what is sent, unless the app trusts a user certificate. A capture covers the whole device, not one app.
+- **Someone has to sign in to Google Play.** The skills never automate that, and never download an APK from a mirror site.
+- **Typing is limited to plain ASCII**, and apps that draw their own screen (games, some Flutter apps) can only be read from screenshots.
+- **Built and tried on Android 15 (API 35) emulators.** What the skills say about Android 16 and 17 and about emulator 36.5 or newer follows Google's documentation and has not been tried on those versions yet.
 
-## Worked example: all ten skills on the Wikipedia app
+Use the skills on apps you own, apps you installed lawfully from Google Play, or apps you are authorized to test: [docs/authorized-use.md](docs/authorized-use.md).
 
-Every number below comes from one unedited run against the real Wikipedia app
-(`org.wikipedia`) on a stock Play emulator — no login, no root. The clip was
-recorded and captioned by the toolkit itself.
+## Contributing and support
 
-![Ten skills on the Wikipedia app](docs/assets/wiki-walkthrough.gif)
-
-| Skill | Command | Result from this run |
-| --- | --- | --- |
-| play-store-listing | `listing.py details org.wikipedia` | 4.326★, 693,627 ratings, 50,000,000+ installs, store version 50600 |
-| play-store-app-install | `playapp.py install-apk wikipedia.apk` | sideloaded a 92 MB APK, launched OK |
-| android-package-diagnostics | `pkgdiag.py report org.wikipedia` | installed 50598, target SDK 37, sideloaded, 17 permissions (7 dangerous) |
-| android-apk-analysis | `apkscan.py report wikipedia.apk` | 2 dex, 4 ABIs, 98 MB, signed by **CN=FDroid** — not Wikimedia's key |
-| android-app-profiling | `profile.py startup org.wikipedia` | process-cold **median 342 ms** [fast]; 60.7 MB PSS; dexopt=verify |
-| android-ui-driver | `uia.py snap` | onboarding → feed → search, driven from compact numbered snapshots |
-| android-network-trace | `nettrace.py capture` + `hosts` | saw `intake-analytics.wikimedia.org` (device-wide; TLS SNI empty this run) |
-| android-ux-audit | `uxcheck.py audit screen.json` | 2 nav-drawer buttons with no accessible name (high, suspected) |
-| android-app-review | drives the eight above | one evidence-backed report |
-| android-walkthrough-video | `walkthrough.py start/mark/stop` | recorded and captioned this clip |
-
-Two findings worth the run on their own:
-
-- **The F-Droid build is re-signed.** `apk-analysis` reports signer `CN=FDroid`,
-  not Wikimedia's key — the signature verifies, but the signer is F-Droid, so
-  compare the cert against a trusted fingerprint before trusting the binary.
-- **A screen reader can't name two drawer buttons.** `ux-audit` flags them from
-  the accessibility tree as suspected; confirm with TalkBack.
-
-The run also caught its own edges, which is the point: the store listed 50600
-while the device had 50598 (a real version drift), and the network capture
-recovered the host from DNS after TLS SNI came back empty. Both are surfaced,
-not hidden.
-
-<details>
-<summary>The commands, verbatim</summary>
-
-```bash
-# market data — no device needed
-listing.py details org.wikipedia
-# provision the APK you lawfully hold, then read the installed build
-playapp.py install-apk wikipedia.apk && playapp.py launch org.wikipedia
-pkgdiag.py report org.wikipedia
-# take the binary apart, and measure the running app
-apkscan.py report wikipedia.apk
-profile.py startup org.wikipedia
-# drive it, and watch the wire
-uia.py snap                              # then tap/type/swipe
-nettrace.py capture start run.pcap       # ... drive the app ...
-nettrace.py capture stop && nettrace.py hosts run.pcap
-# audit the UX of a captured screen
-uia.py snap --json --all > screen.json && uxcheck.py audit screen.json
-# or record the whole thing as a captioned clip
-walkthrough.py start && walkthrough.py mark "..." && walkthrough.py stop --gif
-```
-</details>
-
-### One HTML report, from every skill at once
-
-Collect each skill's `--json` into one run directory and render it as a single
-self-contained file, with no CDN and no JavaScript: one attachment you can email.
-
-```bash
-report.py sources                 # the filename each skill must write
-report.py init ./run              # scaffolds run/review.json — the judgment half
-report.py build ./run --out index.html
-```
-
-📄 **[docs/assets/example-report/index.html](docs/assets/example-report/index.html)**
-is the rendered result. Open it locally; GitHub will not render it inline. It comes
-from a later run (4.329★, a 282 ms cold start, 1,479 packets), so its numbers differ
-slightly from the table above.
-[`docs/full-review-prompt.md`](docs/full-review-prompt.md) is the paste-ready
-`/goal` that produces it.
-
-- **Breadth-first.** Sticky contents, an *At a glance* index answering every topic
-  in one line, then the detail. Stop at any depth.
-- **Names what did not run.** A skipped skill says `not run` and prints the command
-  that fills it, because an invisible gap reads as a clean bill of health.
-- **States a coverage ceiling:** static and dynamic status, packer, whether HTTPS
-  was decrypted, and the emulator's cap of medium confidence.
-- **Keeps severity and confidence apart**, so a guess never reads like a reproduced
-  defect. Findings also carry status, evidence strength, false-positive conditions
-  and retest steps.
-- **Puts release gates first:** targetSdk, 64-bit, 16 KB alignment, signing and
-  debuggable, because an app that cannot ship is blocked whatever its findings say.
-- **Emits no overall score**, and writes a `.json` twin plus `.sarif` with
-  `--sarif`, so CI reads the same run you do.
-- **Ends on its own limits:** every caveat the tools raised, gathered into one
-  closing section.
-
-## Repository structure
-
-```
-skills/                  # distributed skills, one folder per skill (SKILL.md + evals/ + scripts/)
-docs/                    # skill-authoring guide, eval methodology, deployment guide
-scripts/                 # deterministic validator used by hooks and CI
-skills.sh.json           # skills.sh repo-page customization (groupings)
-.claude/                 # agentic dev setup: hooks + bundled add-skill / publish-repo skills
-.claude-plugin/          # plugin + marketplace manifests (makes this repo installable)
-.local/                  # gitignored working area: sources, research, PROMPT.md (see below)
-```
-
-## Working on this repo with an agent
-
-This repo is agent-native: canonical agent instructions live in
-[AGENTS.md](AGENTS.md) (CLAUDE.md imports it), hooks validate every `SKILL.md` on
-write, `make check` runs the full validator plus offline self-tests of the bundled
-scripts (`make selftest` — no device or adb needed), and CI enforces the same gate
-on every PR. The bundled `add-skill` skill walks the eval-first authoring workflow described
-in [docs/skill-authoring.md](docs/skill-authoring.md). Maintainers drive sessions
-with their own (gitignored, personal) `.local/PROMPT.md` goal prompt.
-
-## Contributing
-
-Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the skill-proposal
-process, the authoring workflow, and the PR checklist. Please note the
-[Code of Conduct](CODE_OF_CONDUCT.md).
-
-## Support
-
-Questions, ideas, or something not working? Start with [SUPPORT.md](SUPPORT.md) —
-bugs and skill proposals have [issue templates](../../issues/new/choose), and
-security concerns go through [SECURITY.md](SECURITY.md) (never a public issue).
+Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) has the process and the [Code of Conduct](CODE_OF_CONDUCT.md) applies. Questions go to [SUPPORT.md](SUPPORT.md), bugs and ideas to the [issue templates](../../issues/new/choose), security problems privately as [SECURITY.md](SECURITY.md) describes. Agents working on this repo start at [AGENTS.md](AGENTS.md); `make check` runs every gate offline, without a device. Changes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

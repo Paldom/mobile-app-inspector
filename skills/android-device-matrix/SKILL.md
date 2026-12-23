@@ -50,7 +50,7 @@ Run as `python3 "${CLAUDE_SKILL_DIR}/scripts/devmatrix.py" <cmd>`.
 
    ```bash
    devmatrix.py profiles                 # quick · thorough · a11y · capability
-   devmatrix.py plan --profile thorough  # dp arithmetic per cell, mutates nothing
+   devmatrix.py plan --profile thorough  # dp arithmetic per cell, needs no device
    ```
 
 2. **Ask what this app can actually lose.** The matrix should be app-specific:
@@ -71,8 +71,10 @@ Run as `python3 "${CLAUDE_SKILL_DIR}/scripts/devmatrix.py" <cmd>`.
    ```
 
    Per cell: apply → cold-start the app → wait for it to reach the foreground →
-   rotate if asked → verify → snapshot + screenshot → detect → undo. Exits
-   non-zero if any cell had a hard failure.
+   rotate if asked → verify → snapshot + screenshot → detect → undo. Exits 1 if any
+   cell had a hard failure, and 130 with the verdict `incomplete` when it was
+   interrupted: the cells that never ran have not passed. A physical device has to be
+   named with `--serial`, because a sweep changes its display, radios and permissions.
 
 4. **Audit any cell you care about** — the snapshots are ordinary
    `android-ui-driver` snapshots:
@@ -125,7 +127,7 @@ Only mechanically unambiguous things gate the run:
 | --- | --- |
 | Crash | `FATAL EXCEPTION` naming the package in the `crash` buffer |
 | ANR | `am_anr` in the **events** buffer (ANRs are not in the crash buffer) |
-| Native crash | `dumpsys dropbox data_app_native_crash` (never a FATAL EXCEPTION) |
+| Native crash | a `data_app_native_crash` entry in `dumpsys dropbox` that was not there when the cell started (never a FATAL EXCEPTION) |
 | Process death | the pid is gone and does not come back |
 | Never foregrounded | the app never owns the top resumed activity |
 
@@ -157,6 +159,13 @@ Look at the `largest-font` and `worst-case` screenshots instead.
   a rotation set before launch silently reads back as portrait. The script
   rotates post-launch and reports `orientation_locked` when the app refuses,
   rather than labelling a portrait result "landscape".
+- **On a large screen the lock may not hold.** On Android 16+ the system ignores
+  `screenOrientation`, `resizeableActivity` and aspect-ratio limits at sw600dp and
+  above for apps that target API 36, games excepted. An app can opt out only until it
+  targets API 37. So a portrait-only app does rotate in the tablet cells, and a broken
+  layout there is what tablet users get.
+- **`size` is the unrotated panel.** `wm size` sets the natural orientation, so a
+  landscape tablet is `"size": "1200x1920", "rotation": 1`, not `1920x1200` rotated.
 - **`appops set … default` is not a restore.** An op whose original mode is
   `foreground` is left broken by `default`; the exact prior mode string is
   recorded and written back, to both the uid and package mode.

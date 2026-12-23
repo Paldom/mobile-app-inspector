@@ -28,9 +28,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import datetime
 import glob
 import html
+import io
 import json
 import os
 import re
@@ -268,7 +270,32 @@ def redact(secret: str) -> str:
     """A live secret never goes in a shareable document. Report a fingerprint that
     is enough to match it against the source, and nothing that can be used."""
     s = str(secret)
-    return s if len(s) <= 8 else f"{s[:4]}…{s[-4:]} ({len(s)} chars)"
+    return f"({len(s)} chars)" if len(s) <= 12 else f"{s[:4]}…{s[-4:]} ({len(s)} chars)"
+
+
+def redact_scan(scan: dict) -> dict:
+    """apkscan.json with every match of the secrets layer reduced to a fingerprint.
+
+    The HTML report is made to be e-mailed and embeds the raw artifact. LinkFinder rows
+    are URLs, not credentials, but a URL can carry a key in its query string.
+    """
+    layer = (scan.get("layers") or {}).get("secrets") or {}
+    result = layer.get("result")
+    if not isinstance(result, dict):
+        return scan
+    rows = [
+        {
+            **r,
+            "matches": [
+                str(m).split("?", 1)[0] if r.get("name") == "LinkFinder" else redact(m)
+                for m in r.get("matches") or []
+            ],
+        }
+        for r in result.get("results") or []
+        if isinstance(r, dict)
+    ]
+    secrets = {**layer, "result": {**result, "results": rows}}
+    return {**scan, "layers": {**scan["layers"], "secrets": secrets}}
 
 
 def raw_json(label: str, obj) -> Raw:
@@ -359,8 +386,8 @@ def load_many(run: str, pattern: str) -> list:
         try:
             with open(p, encoding="utf-8") as fh:
                 out.append((os.path.basename(p), json.load(fh)))
-        except (OSError, ValueError):
-            continue
+        except (OSError, ValueError) as e:
+            print(f"warning: {p} is not in the report, it is not readable: {e}", file=sys.stderr)
     return out
 
 
@@ -463,14 +490,20 @@ def coverage_meta(run: str, review: dict) -> dict:
         if not (drove and hosts)
         else "complete"
     )
-    emulator = bool(
+    device = str((review.get("environment") or {}).get("device") or "")
+    if (
         st.get("emulator")
         or mx.get("serial", "").startswith("emulator-")
-        or "emulator" in str((review.get("environment") or {}).get("device", ""))
-    )
+        or "emulator" in device.lower()
+    ):
+        emulator = True
+    elif st.get("emulator") is False or mx.get("serial") or device:
+        emulator = False
+    else:
+        emulator = None  # nothing in the run says; never claim real hardware by default
     # Malware and hardened apps routinely suppress behaviour under an emulator, so a
     # clean dynamic result from one cannot be certified higher than "medium".
-    ceiling = "medium" if emulator else "high"
+    ceiling = "high" if emulator is False else "medium"
     return {
         "static": static,
         "dynamic": dynamic,
@@ -514,11 +547,16 @@ def sec_coverage(run: str, review: dict, cov: dict) -> Raw:
         ),
         (
             "Environment",
-            "emulator" if cov["emulator"] else "physical device",
-            "apps can suppress behaviour under emulation, so findings here are capped at "
-            f"{cov['confidenceCeiling']} confidence"
-            if cov["emulator"]
-            else "behaviour observed on real hardware",
+            {True: "emulator", False: "physical device"}.get(cov["emulator"], "not recorded"),
+            {
+                True: "apps can suppress behaviour under emulation, so findings here are capped at "
+                f"{cov['confidenceCeiling']} confidence",
+                False: "behaviour observed on real hardware",
+            }.get(
+                cov["emulator"],
+                "no artifact names a device, so findings are capped at "
+                f"{cov['confidenceCeiling']} confidence",
+            ),
         ),
     ]
     return section(
@@ -802,7 +840,7 @@ def sec_binary(run: str) -> Raw:
                 f"{html.escape(', '.join(skipped))}</code></p>"
             )
         )
-    blocks.append(raw_json("apkscan.json", d))
+    blocks.append(raw_json("apkscan.json", redact_scan(d)))
     cn = next(
         (
             x.split("=", 1)[1]
@@ -913,11 +951,10 @@ def sec_performance(run: str) -> Raw:
             )
         )
     emu = (st or fr or {}).get("emulator")
-    lead = "Black-box runtime measurements, no root and no source. " + (
-        "Taken on an EMULATOR — indicative of regressions, not device-grade numbers."
-        if emu
-        else "Taken on a physical device."
-    )
+    lead = "Black-box runtime measurements, no root and no source. " + {
+        True: "Taken on an EMULATOR — indicative of regressions, not device-grade numbers.",
+        False: "Taken on a physical device.",
+    }.get(emu, "The run does not record what kind of device.")
     sm = []  # any of these artifacts may be absent
     if (st or {}).get("medianTotalTimeMs"):
         sm.append(f"cold start {st['medianTotalTimeMs']} ms ({st.get('verdict')})")
@@ -997,7 +1034,7 @@ def sec_network(run: str) -> Raw:
     if allh:
         sm.append(f"{len(allh)} hosts contacted")
     if top:
-        sm.append(f"most traffic to {top}")
+        sm.append(f"most lookups: {top}")
     if e and (e.get("hosts")):
         sm.append(f"{len(e['hosts'])} hostnames in the binary")
     return section(
@@ -1096,6 +1133,7 @@ def sec_gates(run: str) -> Raw:
     )
     gates = pf.get("gates") or []
     passed = sum(1 for g in gates if g.get("status") == "pass")
+    warned = sum(1 for g in gates if g.get("status") == "warn")
     return section(
         "gates",
         "Release gates",
@@ -1104,8 +1142,9 @@ def sec_gates(run: str) -> Raw:
         + (
             f"; {len(failed)} would block a Play release."
             if failed
-            else "; nothing here blocks a Play release."
-        ),
+            else "; nothing here blocks a Play release today."
+        )
+        + (f" {warned} will from the date given." if warned else ""),
         dot_row(
             [
                 (g.get("gate", "?"), {"pass": "ok", "fail": "fail"}.get(g.get("status"), "warn"))
@@ -1287,7 +1326,8 @@ def sec_matrix(run: str) -> Raw:
         f"{passed} of {len(rows)} configurations pass \u2014 verdict {verdict}"
         + ("; device restored." if m.get("restored") else "; DEVICE NOT RESTORED."),
         Raw(
-            f"<p>Verdict {chip(verdict, 'ok' if verdict == 'pass' else 'blocker')} "
+            f"<p>Verdict "
+            f"{chip(verdict, {'pass': 'ok', 'incomplete': 'minor'}.get(verdict, 'blocker'))} "
             f"\u00b7 profile {E(m.get('profile'))} "
             f"\u00b7 device restored: {E(m.get('restored'))}</p>"
         ),
@@ -1557,11 +1597,38 @@ def sarif(review: dict, cov: dict) -> dict:
     }
 
 
+def check_review(review: dict) -> None:
+    """Refuse a judgment half that would put something false in the report."""
+    left = sorted(set(_template_text(SKELETON)) & set(_template_text(review)))
+    if left:
+        die(
+            f"{REVIEW} still holds template text: {', '.join(left[:4])}"
+            f"{' …' if len(left) > 4 else ''}. Fill it in, or delete the entries (or the file)."
+        )
+    for f in review.get("findings") or []:
+        sev = str(f.get("severity") or "note").lower()
+        if sev not in SEVERITIES:
+            # An unknown word counts as no severity at all, so the worst finding would vanish.
+            die(
+                f"finding {f.get('id') or f.get('title')!r} has severity {sev!r}; "
+                f"use one of {', '.join(SEVERITIES)}"
+            )
+
+
+def _template_text(obj) -> list[str]:
+    if isinstance(obj, dict):
+        return [t for v in obj.values() for t in _template_text(v)]
+    if isinstance(obj, list):
+        return [t for v in obj for t in _template_text(v)]
+    return [obj] if isinstance(obj, str) and ("<" in obj or obj == "YYYY-MM-DD") else []
+
+
 def cmd_build(a) -> int:
     run = a.run
     if not os.path.isdir(run):
         die(f"{run!r} is not a directory — collect each skill's output into one folder first")
     review = load_json(run, REVIEW) or {}
+    check_review(review)
     found = [n for _, arts in SKILL_ARTIFACTS for n, _ in arts if present(run, n)]
     if not found:
         die(
@@ -1615,6 +1682,8 @@ def cmd_build(a) -> int:
     # The machine-readable twin ships beside the HTML: same run, no re-derivation.
     cov = coverage_meta(run, review)
     base = os.path.splitext(out)[0]
+    if os.path.realpath(base + ".json") == os.path.realpath(os.path.join(run, REVIEW)):
+        base += "-report"  # `--out run/review.html` must not overwrite the analyst's review.json
     with open(base + ".json", "w", encoding="utf-8") as fh:
         json.dump(machine_twin(run, review, cov), fh, indent=1, ensure_ascii=False)
     print(f"{base}.json (machine-readable twin)")
@@ -1892,23 +1961,51 @@ def self_test() -> int:
         check("a run with no analyst findings still builds", rc == 0)
         check("...and admits the report is measurement only", "No analyst findings" in doc2)
 
-    check(
-        "every skill in the repo has an artifact row",
-        len(SKILL_ARTIFACTS)
-        == len(
-            [
-                d
-                for d in os.listdir(
-                    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-                )
-                if os.path.isfile(
-                    os.path.join(
-                        os.path.dirname(os.path.abspath(__file__)), "..", "..", d, "SKILL.md"
-                    )
-                )
-            ]
-        ),
-    )
+    skills = Path(__file__).resolve().parents[2]
+    if (skills.parent / "skills.sh.json").is_file():  # only in the repo, not once installed
+        check(
+            "every skill in the repo has an artifact row",
+            {s for s, _ in SKILL_ARTIFACTS} == {p.parent.name for p in skills.glob("*/SKILL.md")},
+        )
+
+    # The judgment half is the reviewer's work: never overwritten, never half-filled.
+    def build(run, out="o.html"):
+        ns = argparse.Namespace(
+            run=run,
+            out=os.path.join(run, out),
+            template=None,
+            title=None,
+            link_images=True,
+            sarif=False,
+        )
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                return cmd_build(ns)
+            except SystemExit as e:
+                return e.code
+
+    key = "-".join(
+        ("live", "key", "for", "the", "selftest", "2345")
+    )  # assembled: scanners flag key literals
+    with tempfile.TemporaryDirectory() as run:
+        leaks = [
+            {"name": "Some_API_Key", "matches": [key]},
+            {"name": "LinkFinder", "matches": [f"https://a.example/v1?key={key}"]},
+        ]
+        scan = {"layers": {"secrets": {"status": "ran", "result": {"results": leaks}}}}
+        Path(run, "apkscan.json").write_text(json.dumps(scan))
+        mine = json.dumps({"findings": [{"id": "F1", "title": "T", "severity": "major"}]})
+        Path(run, REVIEW).write_text(mine)
+        check("--out review.html builds", build(run, "review.html") == 0)
+        check("...and leaves review.json alone", Path(run, REVIEW).read_text() == mine)
+        check("...with the twin beside it", Path(run, "review-report.json").is_file())
+        page = Path(run, "review.html").read_text(encoding="utf-8")
+        check("a found secret is only a fingerprint", key not in page and "live…2345" in page)
+        check("an unrecorded device is not called real hardware", "real hardware" not in page)
+        Path(run, REVIEW).write_text(mine.replace("major", "critical"))
+        check("an unknown severity is refused", build(run) == 2)
+        Path(run, REVIEW).write_text(json.dumps(SKELETON))
+        check("an unfilled review.json is refused", build(run) == 2)
     check(
         "escaping helper leaves pre-marked HTML alone",
         E(Raw("<b>x</b>")) == "<b>x</b>" and E("<b>") == "&lt;b&gt;",

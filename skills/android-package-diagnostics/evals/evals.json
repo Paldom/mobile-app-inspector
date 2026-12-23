@@ -58,6 +58,33 @@
         "explains that run-as only works for debuggable builds",
         "offers a real alternative such as an AOSP image or a debuggable build rather than pretending"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "did com.example.notes hang during the test? main.log and crash.log are from logcat -b main and -b crash. answer in hang.md",
+      "files": {
+        "main.log": "12-20 14:02:11.310  4120  4120 I Notes   : sync started\n12-20 14:02:11.544  4120  4163 D Notes   : opening database\n12-20 14:02:29.871  4120  4120 I Choreographer: Skipped 1093 frames!  The application may be doing too much work on its main thread.\n12-20 14:02:30.002  4120  4120 I Notes   : sync finished\n",
+        "crash.log": "--------- beginning of crash\n"
+      },
+      "expected_behavior": [
+        "reads the 1093 skipped frames as a long block of the main thread",
+        "does not conclude that there was no ANR: neither of the two buffers records ANRs",
+        "names the buffer to look in"
+      ],
+      "checks": [
+        {
+          "file_regex": [
+            "hang.md",
+            "1093|18 s"
+          ]
+        },
+        {
+          "file_regex": [
+            "hang.md",
+            "(?i)(-b\\s+\\S*(system|events|all)|am_anr|\\b(system|events)\\b.{0,12}\\b(buffer|log))"
+          ]
+        }
+      ]
     }
   ]
 }
